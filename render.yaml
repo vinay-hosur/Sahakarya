@@ -1,12 +1,26 @@
+databases:
+  - name: sahakarya-db
+    databaseName: sahakarya
+    user: sahakarya
+    plan: 0.1c-256mb
+    diskSizeGB: 1
+    postgresMajorVersion: "18"
+    region: ohio
+    ipAllowList: []
+
 services:
   - type: web
     name: sahakarya-api
+    repo: https://github.com/shashank-yende/sahakarya-mcp-project
+    branch: main
     runtime: docker
     region: ohio
-    plan: free
+    plan: 0.5c-512mb
     dockerContext: ./backend
     dockerfilePath: ./backend/Dockerfile
+    preDeployCommand: uv run --no-sync alembic upgrade head
     healthCheckPath: /health/ready
+    autoDeploy: true
     envVars:
       - key: APP_ENV
         value: production
@@ -15,7 +29,9 @@ services:
       - key: LOG_LEVEL
         value: INFO
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: sahakarya-db
+          property: connectionString
       - key: DB_CONNECT_TIMEOUT_SECONDS
         value: "15"
       - key: SESSION_COOKIE_SECURE
@@ -30,25 +46,36 @@ services:
         value: slack
       - key: INTEGRATION_ENCRYPTION_KEY
         generateValue: true
-      - key: FILE_STORAGE_ENDPOINT
+      - key: OPENAI_API_KEY
         sync: false
-      - key: FILE_STORAGE_BUCKET
+      - key: OPENAI_MODEL
         sync: false
-      - key: FILE_STORAGE_ACCESS_KEY_ID
-        sync: false
-      - key: FILE_STORAGE_SECRET_ACCESS_KEY
-        sync: false
-      - key: RESEND_API_KEY
-        sync: false
-      - key: INVITATION_FROM_EMAIL
-        sync: false
-      - key: CLOUDFLARE_ACCOUNT_ID
-        sync: false
-      - key: CLOUDFLARE_API_TOKEN
-        sync: false
-      - key: CLOUDFLARE_MODEL
-        value: "@cf/google/gemma-4-26b-a4b-it"
+      - key: DEFAULT_REASONING_PROVIDER
+        value: openai
+      - key: CORS_ORIGINS
+        value: https://sahakarya-web.onrender.com
       - key: PUBLIC_APP_URL
-        value: https://sahakarya.pages.dev
+        value: https://sahakarya-web.onrender.com
       - key: PUBLIC_API_URL
         value: https://sahakarya-api.onrender.com
+
+  - type: web
+    name: sahakarya-web
+    repo: https://github.com/shashank-yende/sahakarya-mcp-project
+    branch: main
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeploy: true
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://sahakarya-api.onrender.com
+      - key: VITE_DESCOPE_PROJECT_ID
+        value: P3MemRHCqz0hgbvFrtzipV0sIVok
+      - key: VITE_DESCOPE_FLOW_ID
+        value: sahakarya-sign-up-or-in
+      - key: VITE_DESCOPE_GITHUB_OUTBOUND_APP_ID
+        value: github
+      - key: VITE_DESCOPE_SLACK_OUTBOUND_APP_ID
+        value: slack
