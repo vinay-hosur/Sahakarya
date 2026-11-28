@@ -1,8 +1,11 @@
 # SAHAKARYA developer handoff
 
-**Prepared:** 28 November 2026  
-**Repository:** [vinay-hosur/Sahakarya](https://github.com/vinay-hosur/Sahakarya)  
-**Local revision at handoff:** `1da5f7f` (`Fix public GitHub context and provider diagnostics`) on `codex/free-deployment`  
+**Prepared:** 28 November 2026
+
+**Repository:** [vinay-hosur/Sahakarya](https://github.com/vinay-hosur/Sahakarya)
+
+**Local revision at handoff:** `1da5f7f` (`Fix public GitHub context and provider diagnostics`) on `codex/free-deployment`
+
 **Purpose:** Give a new developer enough product, architecture, implementation, verification, and deployment context to continue work in a separate Codex session.
 
 > Start by reading this file, [`README.md`](README.md), [`LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx`](LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`TASK_TRACKER.md`](TASK_TRACKER.md), and [`TEST_REPORT.md`](TEST_REPORT.md). This handoff summarizes them; the SRS and code remain the source of truth. The task tracker and test report were written before the current revision and are historical where noted below.
