@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import KnowledgeHub from './KnowledgeHub'
 import WorkspaceSearch from './WorkspaceSearch'
 import DecisionBoard from './DecisionBoard'
@@ -10,6 +10,11 @@ import ChatPanel from './ChatPanel'
 import AssistantPanel from './AssistantPanel'
 import TelegramIntegrationPanel from './TelegramIntegration'
 import WorkspaceOverview from './WorkspaceOverview'
+import {
+  DescopeSignIn,
+  githubOutboundAppId,
+  slackOutboundAppId,
+} from './DescopeRuntime'
 import { apiBaseUrl } from './api'
 import './App.css'
 
@@ -136,6 +141,7 @@ type InstanceMeta = {
   reasoning_provider: string | null
   reasoning_providers: ReasoningProvider[]
   slack_oauth_configured: boolean
+  descope_outbound_configured?: boolean
   object_storage_configured: boolean
   max_upload_bytes: number
   database_upload_limit_bytes: number
@@ -226,7 +232,37 @@ function formatNotificationTime(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
-function App() {
+type AppProps = {
+  descopeEnabled?: boolean
+  sessionToken?: string
+  sessionLoading?: boolean
+  logout?: () => Promise<void>
+  connectOutbound?: (appId: string, redirectUrl: string) => Promise<void>
+}
+
+type DescopeOutboundIntent = { provider: 'github' | 'slack'; workspaceId: string }
+const descopeOutboundIntentKey = 'sahakarya_descope_outbound_intent'
+
+function readDescopeOutboundIntent(): DescopeOutboundIntent | null {
+  try {
+    const stored = window.sessionStorage.getItem(descopeOutboundIntentKey)
+    if (!stored) return null
+    const intent = JSON.parse(stored) as Partial<DescopeOutboundIntent>
+    return (intent.provider === 'github' || intent.provider === 'slack') && intent.workspaceId
+      ? { provider: intent.provider, workspaceId: intent.workspaceId }
+      : null
+  } catch {
+    return null
+  }
+}
+
+function App({
+  descopeEnabled = false,
+  sessionToken = '',
+  sessionLoading = false,
+  logout,
+  connectOutbound,
+}: AppProps) {
   const [activeView, setActiveView] = useState<AppView>(readAppView)
   const [apiCheck, setApiCheck] = useState<RuntimeCheck>({
     status: 'loading',
@@ -248,6 +284,7 @@ function App() {
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
   const [authMessage, setAuthMessage] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [descopeExchangeRevision, setDescopeExchangeRevision] = useState(0)
   const [workspaceMessage, setWorkspaceMessage] = useState('')
   const [projects, setProjects] = useState<Project[]>([])
   const [projectBusy, setProjectBusy] = useState(false)
@@ -259,6 +296,7 @@ function App() {
   const [integrationBusy, setIntegrationBusy] = useState('')
   const [integrationMessage, setIntegrationMessage] = useState(readSlackOAuthMessage)
   const [slackOAuthConfigured, setSlackOAuthConfigured] = useState(false)
+  const [descopeOutboundConfigured, setDescopeOutboundConfigured] = useState(false)
   const [notifications, setNotifications] = useState<WorkspaceNotification[]>([])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [notificationMessage, setNotificationMessage] = useState('')
@@ -280,6 +318,9 @@ function App() {
   const [issueDescription, setIssueDescription] = useState('')
   const [issueRepository, setIssueRepository] = useState('')
   const [editingProposal, setEditingProposal] = useState(false)
+  const descopeExchangeInFlight = useRef('')
+  const descopeExchangeAttempt = useRef('')
+  const descopeOutboundComplete = useRef('')
 
   const applyStatus = useCallback(({ api, database }: RuntimeRead) => {
     setApiCheck(api)
@@ -337,6 +378,7 @@ function App() {
         setReasoningProviders(meta.reasoning_providers || [])
         setSelectedReasoningProvider(meta.reasoning_provider || meta.reasoning_providers?.[0]?.id || '')
         setSlackOAuthConfigured(meta.slack_oauth_configured)
+        setDescopeOutboundConfigured(meta.descope_outbound_configured === true)
         setObjectStorageConfigured(meta.object_storage_configured)
         setInvitationEmailConfigured(meta.invitation_email_configured)
       }
@@ -369,6 +411,84 @@ function App() {
     })
     return () => { isCurrent = false }
   }, [applyAuth])
+
+  useEffect(() => {
+    if (
+      !descopeEnabled || sessionLoading || !sessionToken || sessionState !== 'signed-out' ||
+      descopeExchangeAttempt.current === sessionToken ||
+      descopeExchangeInFlight.current === sessionToken
+    ) return
+
+    descopeExchangeAttempt.current = sessionToken
+    descopeExchangeInFlight.current = sessionToken
+    setSessionState('loading')
+    setAuthMessage('')
+    void apiRequest('/api/v1/auth/descope', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_jwt: sessionToken }),
+    }).then(async (response) => {
+      const result = await response.json()
+      if (!response.ok) {
+        throw new Error(typeof result.detail === 'string' ? result.detail : 'Descope sign-in could not be verified.')
+      }
+      const intent = readDescopeOutboundIntent()
+      applyAuth(result as AuthResult)
+      if (intent) setSelectedWorkspaceId(intent.workspaceId)
+    }).catch((error) => {
+      setAuthMessage(error instanceof Error ? error.message : 'Descope sign-in could not be verified.')
+      setSessionState('signed-out')
+    }).finally(() => {
+      if (descopeExchangeInFlight.current === sessionToken) descopeExchangeInFlight.current = ''
+    })
+  }, [
+    applyAuth,
+    descopeEnabled,
+    descopeExchangeRevision,
+    sessionLoading,
+    sessionState,
+    sessionToken,
+  ])
+
+  useEffect(() => {
+    if (!descopeEnabled || sessionState !== 'signed-in') return
+    const intent = readDescopeOutboundIntent()
+    if (!intent) return
+    const key = `${intent.workspaceId}:${intent.provider}`
+    if (descopeOutboundComplete.current === key) return
+    descopeOutboundComplete.current = key
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${window.location.search}#integrations`,
+    )
+    setActiveView('integrations')
+    setSelectedWorkspaceId(intent.workspaceId)
+    setIntegrationBusy(intent.provider)
+    setIntegrationMessage(`Verifying ${intent.provider === 'github' ? 'GitHub' : 'Slack'} with MCP…`)
+    void apiRequest(
+      `/api/v1/workspaces/${intent.workspaceId}/integrations/${intent.provider}/descope/complete`,
+      { method: 'POST' },
+    ).then(async (response) => {
+      const result = await response.json()
+      if (!response.ok) {
+        throw new Error(typeof result.detail === 'string' ? result.detail : 'Provider connection could not be verified.')
+      }
+      setIntegrations((current) => [
+        ...current.filter((item) => item.provider !== intent.provider),
+        result as Integration,
+      ])
+      setIntegrationMessage(
+        `${intent.provider === 'github' ? 'GitHub' : 'Slack'} connected through Descope. ${result.capabilities.length} MCP tools discovered.`,
+      )
+    }).catch((error) => {
+      setIntegrationMessage(error instanceof Error ? error.message : 'Provider connection could not be verified.')
+    }).finally(() => {
+      window.sessionStorage.removeItem(descopeOutboundIntentKey)
+      setIntegrationBusy('')
+      descopeOutboundComplete.current = ''
+    })
+  }, [descopeEnabled, sessionState])
 
   useEffect(() => {
     if (sessionState !== 'signed-in' || !selectedWorkspaceId) return
@@ -494,6 +614,13 @@ function App() {
     } catch (error) {
       setWorkspaceMessage(error instanceof Error ? error.message : 'The API could not be reached.')
       return
+    }
+    if (descopeEnabled && logout) {
+      try {
+        await logout()
+      } catch {
+        setWorkspaceMessage('SAHAKARYA signed out, but Descope did not confirm its logout.')
+      }
     }
     setUser(null)
     setWorkspaces([])
@@ -663,6 +790,22 @@ function App() {
     }
   }
 
+  async function connectDescopeIntegration(provider: 'github' | 'slack') {
+    if (!selectedWorkspaceId || !connectOutbound) return
+    const appId = provider === 'github' ? githubOutboundAppId : slackOutboundAppId
+    const intent: DescopeOutboundIntent = { provider, workspaceId: selectedWorkspaceId }
+    setIntegrationMessage('Opening Descope authorization…')
+    setIntegrationBusy(provider)
+    try {
+      window.sessionStorage.setItem(descopeOutboundIntentKey, JSON.stringify(intent))
+      await connectOutbound(appId, window.location.origin)
+    } catch (error) {
+      window.sessionStorage.removeItem(descopeOutboundIntentKey)
+      setIntegrationMessage(error instanceof Error ? error.message : 'Could not start Descope authorization.')
+      setIntegrationBusy('')
+    }
+  }
+
   async function disconnectIntegration(provider: 'github' | 'slack') {
     if (!selectedWorkspaceId) return
     setIntegrationBusy(`disconnect-${provider}`)
@@ -676,9 +819,11 @@ function App() {
         throw new Error(result.detail || 'Could not disconnect this integration.')
       }
       setIntegrations((current) => current.filter((item) => item.provider !== provider))
-      setIntegrationMessage(provider === 'slack'
-        ? 'Slack disconnected and its token was revoked.'
-        : 'GitHub disconnected from SAHAKARYA. Revoke the token in GitHub if it should no longer be valid.')
+      setIntegrationMessage(descopeEnabled
+        ? `${provider === 'github' ? 'GitHub' : 'Slack'} disconnected from this workspace.`
+        : provider === 'slack'
+          ? 'Slack disconnected and its token was revoked.'
+          : 'GitHub disconnected from SAHAKARYA. Revoke the token in GitHub if it should no longer be valid.')
     } catch (error) {
       setIntegrationMessage(error instanceof Error ? error.message : 'Could not disconnect this integration.')
     } finally {
@@ -967,22 +1112,41 @@ function App() {
   if (sessionState === 'signed-out') {
     return (
       <div className="auth-shell">
-        <form className="auth-card" onSubmit={(event) => void submitAuth(event)}>
+        <div className="auth-card">
           <div className="auth-brand"><span className="brand-name">SAHAKARYA</span><span className="track-tag">LIMITLESS · wHACKiest 2026</span></div>
           <div className="card-kicker">YOUR TEAM'S CONTEXT LAYER</div>
-          <h1>{authMode === 'login' ? 'Welcome back.' : 'Start your workspace.'}</h1>
-          <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
-          {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email, then accept it in Team.</p>}
-          {authMode === 'register' && <label>Display name<input name="display_name" type="text" autoComplete="name" minLength={2} maxLength={160} required /></label>}
-          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
-          <label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label>
-          {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
-          <button className="primary-button" type="submit" disabled={authBusy}>{authBusy ? 'Working…' : authMode === 'login' ? 'Sign in' : 'Create account'}</button>
-          <button className="text-button" type="button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthMessage('') }}>
-            {authMode === 'login' ? 'New to SAHAKARYA? Create an account' : 'Already have an account? Sign in'}
-          </button>
-          <div className="auth-runtime"><span className={`small-dot ${apiCheck.status}`} /> API {apiCheck.status === 'available' ? 'available' : 'unavailable'} · {apiCheck.detail}</div>
-        </form>
+          {descopeEnabled ? (
+            <>
+              <h1>Welcome back.</h1>
+              <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
+              {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in with the invited email, then accept it in Team.</p>}
+              {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
+              <DescopeSignIn
+                onError={setAuthMessage}
+                onSuccess={() => {
+                  descopeExchangeAttempt.current = ''
+                  setDescopeExchangeRevision((current) => current + 1)
+                }}
+              />
+              <div className="auth-runtime"><span className={`small-dot ${apiCheck.status}`} /> API {apiCheck.status === 'available' ? 'available' : 'unavailable'} · {apiCheck.detail}</div>
+            </>
+          ) : (
+            <form onSubmit={(event) => void submitAuth(event)}>
+              <h1>{authMode === 'login' ? 'Welcome back.' : 'Start your workspace.'}</h1>
+              <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
+              {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email, then accept it in Team.</p>}
+              {authMode === 'register' && <label>Display name<input name="display_name" type="text" autoComplete="name" minLength={2} maxLength={160} required /></label>}
+              <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+              <label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label>
+              {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
+              <button className="primary-button" type="submit" disabled={authBusy}>{authBusy ? 'Working…' : authMode === 'login' ? 'Sign in' : 'Create account'}</button>
+              <button className="text-button" type="button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthMessage('') }}>
+                {authMode === 'login' ? 'New to SAHAKARYA? Create an account' : 'Already have an account? Sign in'}
+              </button>
+              <div className="auth-runtime"><span className={`small-dot ${apiCheck.status}`} /> API {apiCheck.status === 'available' ? 'available' : 'unavailable'} · {apiCheck.detail}</div>
+            </form>
+          )}
+        </div>
       </div>
     )
   }
@@ -1222,18 +1386,20 @@ function App() {
             {(['github', 'slack'] as const).map((provider) => {
               const integration = integrations.find((item) => item.provider === provider)
               const label = provider === 'github' ? 'GitHub' : 'Slack'
+              const slackSetupMissing = provider === 'slack' && !descopeEnabled && !slackOAuthConfigured
+              const descopeSetupMissing = descopeEnabled && !descopeOutboundConfigured
               return (
                 <article className="integration-card" key={provider}>
                   <div className="integration-card-top">
                     <div className={`integration-mark ${provider}`}>{provider === 'github' ? 'GH' : 'S'}</div>
                     <div><div className="card-kicker">MCP SERVER</div><h3>{label}</h3></div>
-                    <span className={`integration-status ${provider === 'slack' && !slackOAuthConfigured && integration?.status !== 'connected' ? 'unsupported' : integration?.status || 'not_configured'}`}>
+                    <span className={`integration-status ${(slackSetupMissing || descopeSetupMissing) && integration?.status !== 'connected' ? 'unsupported' : integration?.status || 'not_configured'}`}>
                       <span className="small-dot" />
-                      {integration?.status === 'connected' ? 'Verified' : integration?.status === 'error' ? 'Needs attention' : provider === 'slack' && !slackOAuthConfigured ? 'Setup incomplete' : 'Not connected'}
+                      {integration?.status === 'connected' ? 'Verified' : integration?.status === 'error' ? 'Needs attention' : slackSetupMissing || descopeSetupMissing ? 'Setup incomplete' : 'Not connected'}
                     </span>
                   </div>
                   <p className="integration-endpoint">{integration?.endpoint || (provider === 'github' ? 'api.githubcopilot.com/mcp' : 'mcp.slack.com/mcp')}</p>
-                  {provider === 'slack' && integration?.status === 'connected' ? (
+                  {integration?.status === 'connected' ? (
                     <div className="tool-discovery">
                       <strong>{integration.capabilities.length} tools discovered</strong>
                       <div className="tool-chip-list">
@@ -1241,6 +1407,19 @@ function App() {
                         {integration.capabilities.length > 8 && <span className="tool-chip">+{integration.capabilities.length - 8} more</span>}
                       </div>
                     </div>
+                  ) : descopeEnabled ? (
+                    <>
+                      {descopeSetupMissing ? (
+                        <div className="integration-unavailable" role="note">Set the Descope management key in the backend environment to enable provider connections.</div>
+                      ) : (
+                        <>
+                          <p className="integration-help">Authorize your {label} account with Descope. SAHAKARYA verifies the MCP server and keeps provider tokens in Descope.</p>
+                          <button type="button" onClick={() => void connectDescopeIntegration(provider)} disabled={integrationBusy === provider || !canManageWorkspace}>
+                            {integrationBusy === provider ? 'Opening Descope…' : integration?.credential_configured ? `Reconnect ${label}` : `Connect ${label}`}
+                          </button>
+                        </>
+                      )}
+                    </>
                   ) : provider === 'slack' && !slackOAuthConfigured ? (
                     <div className="integration-unavailable" role="note">Add a Slack client ID, client secret, and HTTPS callback URL to the API configuration to enable OAuth.</div>
                   ) : provider === 'slack' ? (
@@ -1250,21 +1429,13 @@ function App() {
                         {integrationBusy === 'slack' ? 'Opening Slack…' : integration?.credential_configured ? 'Reconnect Slack' : 'Connect Slack'}
                       </button>
                     </>
-                  ) : integration?.status === 'connected' ? (
-                    <div className="tool-discovery">
-                      <strong>{integration.capabilities.length} tools discovered</strong>
-                      <div className="tool-chip-list">
-                        {integration.capabilities.slice(0, 8).map((tool) => <span className="tool-chip" key={tool.name}>{tool.name}</span>)}
-                        {integration.capabilities.length > 8 && <span className="tool-chip">+{integration.capabilities.length - 8} more</span>}
-                      </div>
-                    </div>
                   ) : (
                     <p className="integration-help">Use a fine-grained GitHub personal access token scoped to the repository you plan to use.</p>
                   )}
                   {integration?.status === 'connected' && <button type="button" className="integration-disconnect" onClick={() => void disconnectIntegration(provider)} disabled={integrationBusy === `disconnect-${provider}` || !canManageWorkspace}>
                     {integrationBusy === `disconnect-${provider}` ? 'Disconnecting…' : 'Disconnect'}
                   </button>}
-                  {provider === 'github' && <form className="integration-connect-form" onSubmit={(event) => void connectIntegration(event, 'github')}>
+                  {provider === 'github' && !descopeEnabled && <form className="integration-connect-form" onSubmit={(event) => void connectIntegration(event, 'github')}>
                     <label htmlFor={`${provider}-token`}>{integration?.credential_configured ? 'Replace token (optional)' : 'Access token'}</label>
                     <div>
                       <input id={`${provider}-token`} name="access_token" type="password" autoComplete="new-password" placeholder={integration?.credential_configured ? 'Saved encrypted · leave blank to recheck' : 'Paste access token'} minLength={10} maxLength={4096} />

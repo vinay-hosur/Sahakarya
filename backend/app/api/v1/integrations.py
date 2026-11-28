@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -17,6 +18,7 @@ from starlette.responses import RedirectResponse
 
 from app.api.v1.auth import current_user
 from app.core.config import settings
+from app.core.descope import delete_outbound_user_token, fetch_outbound_token
 from app.core.secret_store import SecretStoreUnavailable, decrypt_secret, encrypt_secret
 from app.db.session import get_db
 from app.models.entities import (
@@ -104,7 +106,9 @@ def _view(integration: Integration) -> IntegrationView:
         last_checked_at=integration.last_checked_at,
         last_error=integration.last_error,
         capabilities=integration.capabilities_json,
-        credential_configured=bool(integration.secret_ciphertext),
+        credential_configured=bool(
+            integration.secret_ciphertext or integration.connected_by_user_id
+        ),
     )
 
 
@@ -124,6 +128,45 @@ def _require_workspace(
             status_code=status.HTTP_403_FORBIDDEN, detail="Viewer access is read-only"
         )
     return role
+
+
+async def _revoke_descope_token_if_unreferenced(
+    db: Session, integration: Integration
+) -> None:
+    connection_user_id = integration.connected_by_user_id
+    if not connection_user_id:
+        return
+    other_link = db.scalar(
+        select(Integration.id).where(
+            Integration.provider == integration.provider,
+            Integration.connected_by_user_id == connection_user_id,
+            Integration.id != integration.id,
+        ).limit(1)
+    )
+    if other_link is not None:
+        return
+    connection_owner = db.get(User, connection_user_id)
+    if not connection_owner or not connection_owner.descope_user_id:
+        return
+    app_id = integration.config_json.get("outbound_app_id") or settings.descope_outbound_app_id(
+        integration.provider
+    )
+    try:
+        await asyncio.to_thread(
+            delete_outbound_user_token,
+            app_id,
+            connection_owner.descope_user_id,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Descope outbound disconnect failed provider=%s error_type=%s",
+            integration.provider,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Descope could not revoke this provider connection; it was kept.",
+        ) from exc
 
 
 @router.get("", response_model=list[IntegrationView])
@@ -150,6 +193,11 @@ async def connect_integration(
     db: Session = Depends(get_db),
 ) -> IntegrationView:
     _require_workspace(db, workspace_id, user.id, write=True)
+    if settings.descope_auth_configured:
+        raise HTTPException(
+            status_code=409,
+            detail="Connect providers through their Descope Outbound Apps.",
+        )
     if provider == "slack":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -192,6 +240,7 @@ async def connect_integration(
         db.add(integration)
     integration.secret_ciphertext = encrypted_token
     integration.secret_ref = "fernet-v1"
+    integration.connected_by_user_id = None
     integration.status = "connecting"
     integration.last_error = None
     db.commit()
@@ -248,6 +297,101 @@ async def connect_integration(
     return _view(integration)
 
 
+@router.post("/{provider}/descope/complete", response_model=IntegrationView)
+async def complete_descope_outbound_connection(
+    workspace_id: UUID,
+    provider: Provider,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> IntegrationView:
+    _require_workspace(db, workspace_id, user.id, write=True)
+    if not settings.descope_auth_configured or not settings.descope_outbound_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Configure the Descope project ID and management key before connecting providers.",
+        )
+    if not user.descope_user_id:
+        raise HTTPException(status_code=409, detail="Sign in again with Descope to connect this provider")
+
+    provider_config = PROVIDERS[provider]
+    app_id = settings.descope_outbound_app_id(provider)
+    try:
+        token = await asyncio.to_thread(fetch_outbound_token, app_id, user.descope_user_id)
+        protocol_version, server_info, capabilities = await discover_mcp(
+            provider_config["endpoint"], token
+        )
+    except Exception as exc:
+        logger.warning(
+            "Descope outbound verification failed provider=%s error_type=%s",
+            provider,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"{provider_config['display_name']} authorization or MCP verification failed.",
+        ) from exc
+
+    integration = db.scalar(
+        select(Integration).where(
+            Integration.workspace_id == workspace_id,
+            Integration.provider == provider,
+        )
+    )
+    if (
+        integration
+        and integration.connected_by_user_id
+        and integration.connected_by_user_id != user.id
+    ):
+        await _revoke_descope_token_if_unreferenced(db, integration)
+    if integration is None:
+        integration = Integration(
+            workspace_id=workspace_id,
+            provider=provider,
+            display_name=provider_config["display_name"],
+            status="connecting",
+            config_json={},
+            capabilities_json=[],
+        )
+        db.add(integration)
+        db.flush()
+
+    integration.secret_ciphertext = None
+    integration.secret_ref = None
+    integration.connected_by_user_id = user.id
+    integration.status = "connected"
+    integration.last_error = None
+    integration.last_checked_at = datetime.now(UTC)
+    integration.capabilities_json = capabilities
+    integration.config_json = {
+        "endpoint": provider_config["endpoint"],
+        "protocol": "streamable_http",
+        "protocol_version": protocol_version,
+        "server_info": server_info,
+        "auth_provider": "descope_outbound",
+        "outbound_app_id": app_id,
+    }
+    db.add(
+        AuditEvent(
+            workspace_id=workspace_id,
+            actor_user_id=user.id,
+            event_type="integration.connection_checked",
+            object_type="integration",
+            object_id=integration.id,
+            details_json={
+                "provider": provider,
+                "status": "connected",
+                "auth_provider": "descope_outbound",
+                "protocol_version": protocol_version,
+                "tool_count": len(capabilities),
+                "tool_names": [tool.get("name", "") for tool in capabilities],
+            },
+        )
+    )
+    db.commit()
+    db.refresh(integration)
+    return _view(integration)
+
+
 @router.delete("/{provider}", status_code=status.HTTP_204_NO_CONTENT)
 async def disconnect_integration(
     workspace_id: UUID,
@@ -264,6 +408,9 @@ async def disconnect_integration(
     )
     if integration is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    if integration.connected_by_user_id:
+        await _revoke_descope_token_if_unreferenced(db, integration)
 
     if provider == "slack" and integration.secret_ciphertext:
         try:
@@ -305,6 +452,8 @@ def start_slack_oauth(
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     _require_workspace(db, workspace_id, user.id, write=True)
+    if settings.descope_auth_configured:
+        raise HTTPException(status_code=409, detail="Connect Slack through its Descope Outbound App.")
     if not settings.slack_oauth_configured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -359,6 +508,8 @@ async def slack_oauth_callback(
     error: str | None = None,
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
+    if settings.descope_auth_configured:
+        return _slack_result_redirect("configuration_error")
     if not state:
         return _slack_result_redirect("invalid_state")
     state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
@@ -447,6 +598,7 @@ async def slack_oauth_callback(
     authed_user = authed_user if isinstance(authed_user, dict) else {}
     integration.secret_ciphertext = encrypted_token
     integration.secret_ref = "fernet-v1"
+    integration.connected_by_user_id = None
     integration.status = "connected"
     integration.last_error = None
     integration.last_checked_at = datetime.now(UTC)

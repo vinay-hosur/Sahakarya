@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,7 +16,12 @@ class Settings(BaseSettings):
     session_cookie_name: str = "sahakarya_session"
     session_ttl_days: int = 14
     session_cookie_secure: bool | None = None
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     integration_encryption_key: str | None = None
+    descope_project_id: str | None = None
+    descope_management_key: SecretStr | None = None
+    descope_github_outbound_app_id: str = "github"
+    descope_slack_outbound_app_id: str = "slack"
     file_storage_endpoint: str | None = None
     file_storage_bucket: str | None = None
     file_storage_access_key_id: str | None = None
@@ -83,6 +89,24 @@ class Settings(BaseSettings):
             and self.slack_client_secret.get_secret_value().strip()
             and self.slack_callback_uri.startswith("https://")
         )
+
+    @property
+    def descope_auth_configured(self) -> bool:
+        return bool(self.descope_project_id and self.descope_project_id.strip())
+
+    @property
+    def descope_outbound_configured(self) -> bool:
+        return bool(
+            self.descope_auth_configured
+            and self.descope_management_key
+            and self.descope_management_key.get_secret_value().strip()
+        )
+
+    def descope_outbound_app_id(self, provider: str) -> str:
+        return {
+            "github": self.descope_github_outbound_app_id,
+            "slack": self.descope_slack_outbound_app_id,
+        }.get(provider, "")
 
     @property
     def slack_callback_uri(self) -> str:

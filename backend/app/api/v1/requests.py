@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.auth import current_user
 from app.core.config import settings
-from app.core.secret_store import SecretStoreUnavailable, decrypt_secret
+from app.core.integration_credentials import (
+    IntegrationCredentialUnavailable,
+    integration_access_token,
+)
+from app.core.secret_store import SecretStoreUnavailable
 from app.db.session import get_db
 from app.models.entities import (
     AuditEvent,
@@ -341,9 +345,9 @@ async def create_request(
     failed_providers: list[str] = []
     failure_details: list[str] = []
     for integration in integrations:
-        if not integration.secret_ciphertext:
+        if not integration.secret_ciphertext and not integration.connected_by_user_id:
             integration.status = "error"
-            integration.last_error = "No encrypted provider credential is available"
+            integration.last_error = "No provider credential is available"
             integration.last_checked_at = datetime.now(UTC)
             failed_providers.append(integration.provider)
             failure_details.append(
@@ -352,7 +356,7 @@ async def create_request(
             )
             continue
         try:
-            access_token = decrypt_secret(integration.secret_ciphertext)
+            access_token = await integration_access_token(db, integration)
             items = await retrieve_from_integration(integration, access_token, payload.prompt)
             retrieved.extend((integration, item) for item in items)
             integration.status = "connected"
@@ -369,6 +373,19 @@ async def create_request(
             )
             logger.warning(
                 "MCP context read failed provider=%s error=secret_store", integration.provider
+            )
+        except IntegrationCredentialUnavailable:
+            integration.status = "error"
+            integration.last_error = "Descope provider credential could not be retrieved"
+            integration.last_checked_at = datetime.now(UTC)
+            failed_providers.append(integration.provider)
+            failure_details.append(
+                f"{integration.display_name or integration.provider}: "
+                "Descope could not provide its authorization. Reconnect it."
+            )
+            logger.warning(
+                "MCP context read failed provider=%s error=descope_credential",
+                integration.provider,
             )
         except Exception as exc:
             integration.status = "error"

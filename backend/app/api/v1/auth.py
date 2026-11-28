@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.descope import validate_descope_session
 from app.db.session import get_db
 from app.models.entities import AuthSession, User, Workspace, WorkspaceMember
 
@@ -37,6 +38,10 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+
+
+class DescopeSessionRequest(BaseModel):
+    session_jwt: SecretStr = Field(min_length=20, max_length=8192)
 
 
 class UserResponse(BaseModel):
@@ -74,7 +79,7 @@ def _new_session(user: User, db: Session, response: Response) -> None:
         expires=expires_at,
         httponly=True,
         secure=settings.secure_session_cookie,
-        samesite="lax",
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
 
@@ -146,6 +151,8 @@ def _create_default_workspace(db: Session, user: User) -> Workspace:
 def register(
     payload: RegisterRequest, response: Response, db: Session = Depends(get_db)
 ) -> AuthResponse:
+    if settings.descope_auth_configured:
+        raise HTTPException(status_code=409, detail="Use Descope to create an account")
     email = str(payload.email).strip().lower()
     if db.scalar(select(User.id).where(User.email == email)):
         raise HTTPException(
@@ -177,6 +184,8 @@ def register(
 
 @router.post("/login", response_model=AuthResponse)
 def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
+    if settings.descope_auth_configured:
+        raise HTTPException(status_code=409, detail="Use Descope to sign in")
     email = str(payload.email).strip().lower()
     user = db.scalar(select(User).where(User.email == email))
     verified = False
@@ -189,6 +198,80 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Email or password is incorrect"
         )
+
+    _new_session(user, db, response)
+    return AuthResponse(
+        user=UserResponse(id=user.id, email=user.email, display_name=user.display_name),
+        workspaces=_user_workspaces(db, user.id),
+    )
+
+
+@router.post("/descope", response_model=AuthResponse)
+def descope_login(
+    payload: DescopeSessionRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    if not settings.descope_auth_configured:
+        raise HTTPException(status_code=503, detail="Descope authentication is not configured")
+
+    origin = request.headers.get("origin")
+    allowed_origins = {item.rstrip("/") for item in settings.allowed_origins}
+    if origin and origin.rstrip("/") not in allowed_origins:
+        raise HTTPException(status_code=403, detail="Origin is not allowed")
+
+    try:
+        claims = validate_descope_session(payload.session_jwt.get_secret_value())
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Descope session could not be verified") from exc
+
+    descope_user_id = claims.get("sub")
+    if not isinstance(descope_user_id, str) or not descope_user_id.strip():
+        raise HTTPException(status_code=401, detail="Descope session has no user identity")
+
+    user = db.scalar(select(User).where(User.descope_user_id == descope_user_id))
+    if user is None:
+        email_value = claims.get("email")
+        email_verified = (
+            claims.get("email_verified") is True or claims.get("verifiedEmail") is True
+        )
+        if not isinstance(email_value, str) or not email_value.strip() or not email_verified:
+            raise HTTPException(
+                status_code=403,
+                detail="Verify your email with Descope before linking a SAHAKARYA account",
+            )
+        email = email_value.strip().lower()
+        user = db.scalar(select(User).where(User.email == email))
+        if user and user.descope_user_id and user.descope_user_id != descope_user_id:
+            raise HTTPException(status_code=409, detail="This email is linked to another identity")
+        if user is None:
+            display_name = claims.get("name") or claims.get("given_name")
+            if not isinstance(display_name, str) or not display_name.strip():
+                display_name = email.split("@", 1)[0]
+            user = User(
+                email=email,
+                display_name=display_name.strip()[:160],
+                password_hash=None,
+                descope_user_id=descope_user_id,
+            )
+            db.add(user)
+            try:
+                db.flush()
+                _create_default_workspace(db, user)
+            except IntegrityError as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=409, detail="This Descope identity is already linked"
+                ) from exc
+        else:
+            user.descope_user_id = descope_user_id
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This Descope identity is already linked") from exc
 
     _new_session(user, db, response)
     return AuthResponse(
@@ -229,7 +312,7 @@ def logout(
         path="/",
         httponly=True,
         secure=settings.secure_session_cookie,
-        samesite="lax",
+        samesite=settings.session_cookie_samesite,
     )
     response.status_code = status.HTTP_204_NO_CONTENT
     return response

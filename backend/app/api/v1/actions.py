@@ -16,7 +16,11 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.auth import current_user
 from app.api.v1.integrations import PROVIDERS
-from app.core.secret_store import SecretStoreUnavailable, decrypt_secret
+from app.core.integration_credentials import (
+    IntegrationCredentialUnavailable,
+    integration_access_token,
+)
+from app.core.secret_store import SecretStoreUnavailable
 from app.db.session import get_db
 from app.models.entities import (
     ActionExecution,
@@ -204,7 +208,7 @@ def _github_integration(db: Session, workspace_id: UUID) -> Integration:
             Integration.status == "connected",
         )
     )
-    if github is None or not github.secret_ciphertext:
+    if github is None or not (github.secret_ciphertext or github.connected_by_user_id):
         raise HTTPException(
             status_code=409, detail="Connect and verify GitHub before drafting an issue"
         )
@@ -660,13 +664,17 @@ async def execute_proposal(
             Integration.status == "connected",
         )
     )
-    if integration is None or not integration.secret_ciphertext:
+    if integration is None or not (integration.secret_ciphertext or integration.connected_by_user_id):
         raise HTTPException(status_code=409, detail="Reconnect the verified GitHub MCP server")
     try:
-        access_token = decrypt_secret(integration.secret_ciphertext)
+        access_token = await integration_access_token(db, integration)
     except SecretStoreUnavailable as exc:
         raise HTTPException(
             status_code=409, detail="Stored GitHub credential cannot be used"
+        ) from exc
+    except IntegrationCredentialUnavailable as exc:
+        raise HTTPException(
+            status_code=409, detail="Descope could not provide the GitHub credential"
         ) from exc
 
     execution = _execution_for(db, proposal.id)

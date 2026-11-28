@@ -31,11 +31,13 @@ class Timestamped:
 
 class User(Timestamped, Base):
     __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("descope_user_id", name="uq_users_descope_user_id"),)
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     display_name: Mapped[str] = mapped_column(String(160), nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(255))
+    descope_user_id: Mapped[str | None] = mapped_column(String(255))
 
 
 class AuthSession(Base):
@@ -196,6 +198,7 @@ class Integration(Timestamped, Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "provider", name="uq_integrations_workspace_provider"),
         Index("ix_integrations_workspace_status", "workspace_id", "status"),
+        Index("ix_integrations_connected_by_user_id", "connected_by_user_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -206,6 +209,9 @@ class Integration(Timestamped, Base):
     display_name: Mapped[str] = mapped_column(String(160), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_configured")
     config_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    connected_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
     secret_ref: Mapped[str | None] = mapped_column(String(255))
     secret_ciphertext: Mapped[str | None] = mapped_column(Text)
     last_error: Mapped[str | None] = mapped_column(String(200))
