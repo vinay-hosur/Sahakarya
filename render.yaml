@@ -2,8 +2,7 @@ databases:
   - name: sahakarya-db
     databaseName: sahakarya
     user: sahakarya
-    plan: 0.1c-256mb
-    diskSizeGB: 1
+    plan: free
     postgresMajorVersion: "18"
     region: ohio
     ipAllowList: []
@@ -15,12 +14,11 @@ services:
     branch: main
     runtime: docker
     region: ohio
-    plan: 0.5c-512mb
+    plan: free
     dockerContext: ./backend
     dockerfilePath: ./backend/Dockerfile
-    preDeployCommand: uv run --no-sync alembic upgrade head
     healthCheckPath: /health/ready
-    autoDeploy: true
+    autoDeploy: false
     envVars:
       - key: APP_ENV
         value: production
@@ -38,18 +36,14 @@ services:
         value: "true"
       - key: DESCOPE_PROJECT_ID
         value: P3MemRHCqz0hgbvFrtzipV0sIVok
-      - key: DESCOPE_MANAGEMENT_KEY
-        sync: false
       - key: DESCOPE_GITHUB_OUTBOUND_APP_ID
         value: github
       - key: DESCOPE_SLACK_OUTBOUND_APP_ID
         value: slack
       - key: INTEGRATION_ENCRYPTION_KEY
         generateValue: true
-      - key: OPENAI_API_KEY
-        sync: false
       - key: OPENAI_MODEL
-        sync: false
+        value: gpt-5-mini
       - key: DEFAULT_REASONING_PROVIDER
         value: openai
       - key: CORS_ORIGINS
@@ -67,7 +61,7 @@ services:
     rootDir: frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
-    autoDeploy: true
+    autoDeploy: false
     envVars:
       - key: VITE_API_BASE_URL
         value: https://sahakarya-api.onrender.com
