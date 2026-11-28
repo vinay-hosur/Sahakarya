@@ -20,6 +20,14 @@ services:
         value: "15"
       - key: SESSION_COOKIE_SECURE
         value: "true"
+      - key: DESCOPE_PROJECT_ID
+        value: P3MemRHCqz0hgbvFrtzipV0sIVok
+      - key: DESCOPE_MANAGEMENT_KEY
+        sync: false
+      - key: DESCOPE_GITHUB_OUTBOUND_APP_ID
+        value: github
+      - key: DESCOPE_SLACK_OUTBOUND_APP_ID
+        value: slack
       - key: INTEGRATION_ENCRYPTION_KEY
         generateValue: true
       - key: FILE_STORAGE_ENDPOINT

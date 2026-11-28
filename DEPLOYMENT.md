@@ -20,7 +20,8 @@ This setup uses one free Render API service, Neon Free PostgreSQL, and Cloudflar
 1. Push this repository to GitHub and connect it to Render.
 2. In Render, choose **New → Blueprint**, select this repository, and review `render.yaml`. It creates one Docker web service named `sahakarya-api` in Ohio on the Free plan.
 3. In the service's Environment settings, set `DATABASE_URL` to the Neon pooled connection string. Keep Render's generated `INTEGRATION_ENCRYPTION_KEY`; losing or rotating it makes saved connector credentials unreadable. `PUBLIC_API_URL` is set to `https://sahakarya-api.onrender.com` in the Blueprint and must match the service's actual public origin for Telegram webhooks.
-4. Deploy and wait for `/health/ready` to pass. The container runs Alembic migrations before starting FastAPI. Copy the public API service URL, such as `https://sahakarya-api.onrender.com`.
+4. Set `DESCOPE_MANAGEMENT_KEY` to the rotated Descope management key in Render's secret environment settings. The Blueprint supplies the Descope project ID and GitHub/Slack Outbound App IDs. Never commit the management key or put it in a `VITE_` variable.
+5. Deploy and wait for `/health/ready` to pass. The container runs Alembic migrations before starting FastAPI. Copy the public API service URL, such as `https://sahakarya-api.onrender.com`.
 
 The API's first request after a sleep may be slow. The API has no local persistent disk dependency. Workspace records, extracted text, and search chunks are in PostgreSQL. With no R2 configuration, original uploads above 5 MiB are rejected and smaller uploads use legacy PostgreSQL blob storage.
 
@@ -29,15 +30,17 @@ The API's first request after a sleep may be slow. The API has no local persiste
 1. Create a Cloudflare Pages project connected to the same GitHub repository.
 2. Set **Root directory** to `frontend`, **Build command** to `npm ci && npm run build`, and **Build output directory** to `dist`.
 3. Add the Pages environment variable `API_BASE_URL` with the Render API's HTTPS origin, without an API path (for example, `https://sahakarya-api.onrender.com`). Set it for Production and Preview only if preview environments should reach the same API.
-4. Deploy. `frontend/functions/` supplies `/api/*` and `/health/*` proxies, and `frontend/public/_routes.json` limits the function routes to those paths. The browser uses the Pages hostname for sign-in cookies, REST calls, file downloads, and WebSocket chat.
-5. Copy the assigned Pages hostname, such as `https://sahakarya.pages.dev`.
+4. Add the public Pages variables `VITE_DESCOPE_PROJECT_ID`, `VITE_DESCOPE_FLOW_ID=sahakarya-sign-up-or-in`, `VITE_DESCOPE_GITHUB_OUTBOUND_APP_ID=github`, and `VITE_DESCOPE_SLACK_OUTBOUND_APP_ID=slack` for the environments you deploy.
+5. Deploy. `frontend/functions/` supplies `/api/*` and `/health/*` proxies, and `frontend/public/_routes.json` limits the function routes to those paths. The browser uses the Pages hostname for sign-in cookies, REST calls, file downloads, and WebSocket chat.
+6. Copy the assigned Pages hostname, such as `https://sahakarya.pages.dev`.
 
 ## 4. Set the public origin and check the app
 
 1. In Render's API Environment settings, set `CORS_ORIGINS`, `PUBLIC_APP_URL`, and `SLACK_FRONTEND_URL` to the exact Pages origin, with no trailing slash (for example, `https://sahakarya.pages.dev`).
-2. `PUBLIC_API_URL` must be the API's public HTTPS origin (for example, `https://sahakarya-api.onrender.com`). The Slack callback will be `https://sahakarya.pages.dev/api/v1/integrations/slack/oauth/callback`, and Cloudflare Pages forwards it to the API.
-3. Redeploy/restart the API after changing its environment.
-4. Visit the Pages URL. Register the workspace owner, then check sign-in, create a project and task, upload/search a small file, post a chat message, and confirm the notification feed works.
+2. In Descope Project Settings, add the Pages origin to approved domains and register it as the redirect URL for both GitHub and Slack Outbound Apps.
+3. `PUBLIC_API_URL` must be the API's public HTTPS origin (for example, `https://sahakarya-api.onrender.com`). The API callback routes are forwarded by Cloudflare Pages.
+4. Redeploy/restart the API after changing its environment.
+5. Visit the Pages URL and sign in using the Descope flow, then check project/task creation, file upload/search, chat, and notifications.
 
 ## 5. Add optional integrations and AI
 
