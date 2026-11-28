@@ -51,7 +51,7 @@ services:
       - key: PUBLIC_APP_URL
         value: https://sahakarya-web.onrender.com
       - key: PUBLIC_API_URL
-        value: https://sahakarya-api.onrender.com
+        value: https://sahakarya-api-ewnx.onrender.com
 
   - type: web
     name: sahakarya-web
@@ -64,7 +64,7 @@ services:
     autoDeploy: false
     envVars:
       - key: VITE_API_BASE_URL
-        value: https://sahakarya-api.onrender.com
+        value: https://sahakarya-api-ewnx.onrender.com
       - key: VITE_DESCOPE_PROJECT_ID
         value: P3MemRHCqz0hgbvFrtzipV0sIVok
       - key: VITE_DESCOPE_FLOW_ID
