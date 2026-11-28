@@ -112,6 +112,7 @@ type ContextRequest = {
     citation_ids: string[]
     needs_more_context: boolean
     suggested_action: { title: string; description: string } | null
+    usage: { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null
   } | null
 }
 type ContextRequestSummary = {
@@ -868,7 +869,9 @@ function App({
     event.preventDefault()
     if (!selectedWorkspaceId) return
     const form = event.currentTarget
-    const prompt = String(new FormData(form).get('context_prompt') || '').trim()
+    const formData = new FormData(form)
+    const prompt = String(formData.get('context_prompt') || '').trim()
+    const includeSourceCode = formData.get('include_source_code') === 'on'
     if (!prompt) return
     setContextBusy(true)
     setContextMessage('Searching verified MCP sources…')
@@ -876,7 +879,7 @@ function App({
       const response = await apiRequest(`/api/v1/workspaces/${selectedWorkspaceId}/requests`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, provider: selectedReasoningProvider || undefined }),
+        body: JSON.stringify({ prompt, provider: selectedReasoningProvider || undefined, include_source_code: includeSourceCode }),
       })
       const result = (await response.json()) as ContextRequest & { detail?: string }
       if (response.ok) {
@@ -1470,6 +1473,10 @@ function App({
               <input id="context-prompt" name="context_prompt" placeholder="e.g. What did we decide about the onboarding flow?" minLength={3} maxLength={2000} required />
               <button type="submit" disabled={contextBusy}>{contextBusy ? 'Searching…' : 'Gather context'}</button>
             </div>
+            <label className="code-sharing-control"><input type="checkbox" name="include_source_code" disabled={selectedWorkspaceRole === 'viewer'} /> Allow source code and README excerpts for this request</label>
+            <p className="code-sharing-note">{selectedWorkspaceRole === 'viewer'
+              ? 'Viewer access can use structure-only insights. An owner, admin, or member must enable source sharing.'
+              : 'Off by default: AI receives repository description, language, and a compact structure summary. When checked, the selected AI provider receives the README, code search matches, and up to 3 relevant source/config files for this request; its data handling terms apply. Excerpt text is not retained in saved workspace evidence or the shared assistant. File names and GitHub links may still be included.'}</p>
           </form>
           {contextMessage && <p className="context-message" role="status">{contextMessage}</p>}
           <div className="context-layout">
@@ -1494,6 +1501,7 @@ function App({
                   {activeContextRequest.reasoning ? (
                     <article className="reasoning-answer">
                       <div className="card-kicker">GROUNDED SYNTHESIS · {activeContextRequest.reasoning.provider} / {activeContextRequest.reasoning.model}</div>
+                      {activeContextRequest.reasoning.usage?.total_tokens !== undefined && <div className="reasoning-token-usage">{activeContextRequest.reasoning.usage.total_tokens.toLocaleString()} provider tokens</div>}
                       <p>{activeContextRequest.reasoning.answer}</p>
                       {activeContextRequest.reasoning.needs_more_context && <strong className="reasoning-uncertainty">More context is needed before making a reliable decision.</strong>}
                       {activeContextRequest.reasoning.citation_ids.length > 0 && <div className="answer-citations"><strong>Sources</strong>{activeContextRequest.reasoning.citation_ids.map((id) => {

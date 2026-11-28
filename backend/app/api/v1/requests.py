@@ -32,6 +32,8 @@ from app.services.context_retrieval import (
 )
 from app.services.reasoning import (
     MAX_REASONING_CONTEXT_CHARACTERS,
+    MAX_REASONING_SOURCE_CHARACTERS,
+    MAX_REASONING_SOURCE_COUNT,
     ReasoningUnavailable,
     reason_over_context,
 )
@@ -45,6 +47,7 @@ class RequestCreate(BaseModel):
     provider: str | None = Field(
         default=None, pattern="^(openai|anthropic|gemini|groq|xai|cloudflare)$"
     )
+    include_source_code: bool = False
 
     @field_validator("prompt")
     @classmethod
@@ -79,6 +82,7 @@ class ReasoningResult(BaseModel):
     citation_ids: list[UUID]
     needs_more_context: bool
     suggested_action: SuggestedAction | None
+    usage: dict[str, int] | None = None
 
 
 class RequestResult(BaseModel):
@@ -102,15 +106,16 @@ class RequestSummary(BaseModel):
     source_count: int
 
 
-def _require_workspace(db: Session, workspace_id: UUID, user_id: UUID) -> None:
-    member = db.scalar(
-        select(WorkspaceMember.workspace_id).where(
+def _require_workspace(db: Session, workspace_id: UUID, user_id: UUID) -> str:
+    role = db.scalar(
+        select(WorkspaceMember.role).where(
             WorkspaceMember.workspace_id == workspace_id,
             WorkspaceMember.user_id == user_id,
         )
     )
-    if member is None:
+    if role is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    return role
 
 
 def _request_sources(db: Session, request_id: UUID) -> list[ContextSource]:
@@ -123,13 +128,20 @@ def _request_sources(db: Session, request_id: UUID) -> list[ContextSource]:
     sources: list[ContextSource] = []
     for context_item, score in rows:
         metadata = context_item.metadata_json or {}
+        tool_name = metadata.get("tool_name", context_item.source_type.split(":", 1)[-1])
+        hidden_content = _is_github_code_or_readme(tool_name, metadata)
         sources.append(
             ContextSource(
                 id=context_item.id,
                 provider=metadata.get("provider", context_item.source_type.split(":", 1)[0]),
-                tool_name=metadata.get("tool_name", "unknown"),
+                tool_name=tool_name,
                 title=context_item.title,
-                content_text=context_item.content_text,
+                content_text=(
+                    "README or source-code excerpt omitted from saved workspace evidence. "
+                    "Open the linked GitHub source if you have access."
+                    if hidden_content
+                    else context_item.content_text
+                ),
                 source_url=context_item.source_url,
                 author=context_item.author,
                 occurred_at=context_item.occurred_at,
@@ -179,6 +191,13 @@ def _rank_key(item: RetrievedContext, prompt: str) -> tuple[float, float, str]:
     return (-score, -occurred, item.external_id)
 
 
+def _is_github_code_or_readme(tool_name: str, metadata: dict) -> bool:
+    return metadata.get("provider") == "github" and (
+        metadata.get("content_type") in {"readme", "source_file"}
+        or tool_name in {"github_rest_readme", "github_rest_source_file", "search_code"}
+    )
+
+
 def _integration_failure_message(provider: str, exc: Exception) -> str:
     response = getattr(exc, "response", None)
     status_code = getattr(response, "status_code", None)
@@ -214,13 +233,24 @@ def _save_context(
     rank: int,
     score: float,
 ) -> ContextItem:
+    transient_source_text = _is_github_code_or_readme(item.tool_name, item.metadata)
+    stored_content = (
+        "README or source-code excerpt omitted from saved workspace evidence."
+        if transient_source_text
+        else item.content_text
+    )
+    stored_metadata = {
+        **item.metadata,
+        "tool_name": item.tool_name,
+        "content_retained": not transient_source_text,
+    }
     context_item = db.scalar(
         select(ContextItem).where(
             ContextItem.integration_id == integration.id,
             ContextItem.external_id == item.external_id,
         )
     )
-    content_hash = hashlib.sha256(item.content_text.encode("utf-8")).hexdigest()
+    content_hash = hashlib.sha256(stored_content.encode("utf-8")).hexdigest()
     if context_item is None:
         context_item = ContextItem(
             workspace_id=request.workspace_id,
@@ -229,11 +259,11 @@ def _save_context(
             external_id=item.external_id,
             source_url=item.source_url,
             title=item.title,
-            content_text=item.content_text,
+            content_text=stored_content,
             author=item.author,
             occurred_at=item.occurred_at,
             content_hash=content_hash,
-            metadata_json=item.metadata,
+            metadata_json=stored_metadata,
         )
         db.add(context_item)
         db.flush()
@@ -241,11 +271,11 @@ def _save_context(
         context_item.source_type = f"{integration.provider}:{item.tool_name}"
         context_item.source_url = item.source_url
         context_item.title = item.title
-        context_item.content_text = item.content_text
+        context_item.content_text = stored_content
         context_item.author = item.author
         context_item.occurred_at = item.occurred_at
         context_item.content_hash = content_hash
-        context_item.metadata_json = item.metadata
+        context_item.metadata_json = stored_metadata
 
     db.add(
         RequestContext(
@@ -293,7 +323,12 @@ async def create_request(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> RequestResult:
-    _require_workspace(db, workspace_id, user.id)
+    role = _require_workspace(db, workspace_id, user.id)
+    if payload.include_source_code and role == "viewer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Viewer access cannot share repository code with an AI provider.",
+        )
     request = UserRequest(
         workspace_id=workspace_id,
         user_id=user.id,
@@ -309,7 +344,10 @@ async def create_request(
             event_type="context_request.started",
             object_type="user_request",
             object_id=request.id,
-            details_json={"prompt_length": len(payload.prompt)},
+            details_json={
+                "prompt_length": len(payload.prompt),
+                "include_source_code": payload.include_source_code,
+            },
         )
     )
     db.commit()
@@ -334,7 +372,11 @@ async def create_request(
                 event_type="context_request.completed",
                 object_type="user_request",
                 object_id=request.id,
-                details_json={"status": "needs_sources", "source_count": 0},
+                details_json={
+                    "status": "needs_sources",
+                    "source_count": 0,
+                    "include_source_code": payload.include_source_code,
+                },
             )
         )
         db.commit()
@@ -357,7 +399,12 @@ async def create_request(
             continue
         try:
             access_token = await integration_access_token(db, integration)
-            items = await retrieve_from_integration(integration, access_token, payload.prompt)
+            items = await retrieve_from_integration(
+                integration,
+                access_token,
+                payload.prompt,
+                include_source_code=payload.include_source_code,
+            )
             retrieved.extend((integration, item) for item in items)
             integration.status = "connected"
             integration.last_error = None
@@ -405,15 +452,32 @@ async def create_request(
     deduped: dict[tuple[UUID, str], tuple[Integration, RetrievedContext]] = {}
     for integration, item in retrieved:
         deduped[(integration.id, item.external_id)] = (integration, item)
-    ranked = sorted(deduped.values(), key=lambda pair: _rank_key(pair[1], payload.prompt))[:20]
+    ranked = sorted(deduped.values(), key=lambda pair: _rank_key(pair[1], payload.prompt))[
+        :MAX_REASONING_SOURCE_COUNT
+    ]
     sources: list[ContextSource] = []
+    reasoning_sources: list[ContextSource] = []
     total_characters = 0
     for rank, (integration, item) in enumerate(ranked, start=1):
-        if total_characters + len(item.content_text) > MAX_REASONING_CONTEXT_CHARACTERS:
+        reasoning_content = item.content_text[:MAX_REASONING_SOURCE_CHARACTERS]
+        if total_characters + len(reasoning_content) > MAX_REASONING_CONTEXT_CHARACTERS:
             break
-        total_characters += len(item.content_text)
+        total_characters += len(reasoning_content)
         score = relevance_score(payload.prompt, item.content_text)
         context_item = _save_context(db, integration, request, item, rank, score)
+        reasoning_sources.append(
+            ContextSource(
+                id=context_item.id,
+                provider=integration.provider,
+                tool_name=item.tool_name,
+                title=context_item.title,
+                content_text=reasoning_content,
+                source_url=context_item.source_url,
+                author=context_item.author,
+                occurred_at=context_item.occurred_at,
+                relevance_score=score,
+            )
+        )
         sources.append(
             ContextSource(
                 id=context_item.id,
@@ -433,7 +497,7 @@ async def create_request(
     if sources:
         try:
             request.reasoning_json = await reason_over_context(
-                request, sources, provider=payload.provider
+                request, reasoning_sources, provider=payload.provider
             )
         except ReasoningUnavailable as exc:
             reasoning_error = True
@@ -474,6 +538,7 @@ async def create_request(
             details_json={
                 "status": request.status,
                 "source_count": len(sources),
+                "include_source_code": payload.include_source_code,
                 "providers": sorted({integration.provider for integration, _ in retrieved}),
                 "failed_providers": failed_providers,
             },
