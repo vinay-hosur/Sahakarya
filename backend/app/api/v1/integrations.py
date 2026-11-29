@@ -372,11 +372,11 @@ async def integration_catalog(
             status_detail = (
                 "Connected in Descope; complete SAHAKARYA adapter verification to use this source."
             )
-        elif settings.descope_auth_configured and descope_status in {
-            "setup_incomplete",
-            "session_incomplete",
-            "error",
-        }:
+        elif (
+            provider in MCP_PROVIDERS
+            and settings.descope_auth_configured
+            and descope_status in {"setup_incomplete", "session_incomplete", "error"}
+        ):
             provider_status = "setup_incomplete"
             status_detail = descope_detail
         else:

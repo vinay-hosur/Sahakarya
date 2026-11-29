@@ -375,6 +375,10 @@ def test_descope_missing_key_bad_key_consent_and_token_failures_are_distinct(mon
         missing_key = await client.get(f"/api/v1/workspaces/{workspace_id}/integrations/catalog")
         assert missing_key.json()["descope_status"] == "setup_incomplete"
         assert "DESCOPE_MANAGEMENT_KEY" in missing_key.json()["descope_detail"]
+        telegram = next(
+            item for item in missing_key.json()["providers"] if item["id"] == "telegram"
+        )
+        assert telegram["status"] == "not_connected"
 
         monkeypatch.setattr(settings, "descope_management_key", SecretStr("test-management-key"))
 
