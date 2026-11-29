@@ -1,21 +1,29 @@
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import secrets
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import current_user
 from app.core.config import settings
-from app.core.secret_store import SecretStoreUnavailable, decrypt_secret, encrypt_secret
+from app.core.secret_store import (
+    SecretStoreUnavailable,
+    decrypt_secret,
+    encrypt_secret,
+    secret_store_error,
+)
 from app.db.session import get_db
 from app.models.entities import (
     AuditEvent,
@@ -32,6 +40,71 @@ router = APIRouter(
 )
 public_router = APIRouter(tags=["Telegram webhooks"])
 logger = logging.getLogger("sahakarya.telegram")
+
+
+class TelegramApiFailure(RuntimeError):
+    def __init__(self, status_code: int | None = None) -> None:
+        self.status_code = status_code
+
+
+def _public_api_url_error(value: str | None) -> str | None:
+    if not value:
+        return (
+            "Configure PUBLIC_API_URL as the reachable HTTPS API origin before connecting Telegram."
+        )
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return "Configure PUBLIC_API_URL as a valid public HTTPS API origin."
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not 1 <= port <= 65535)
+        or host == "localhost"
+        or host.endswith((".localhost", ".local"))
+    ):
+        return (
+            "Configure PUBLIC_API_URL as a public HTTPS API origin; localhost cannot receive "
+            "Telegram updates."
+        )
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if not address.is_global:
+        return "Configure PUBLIC_API_URL with a publicly reachable HTTPS API host."
+    return None
+
+
+def _telegram_failure_detail(exc: Exception, method: str) -> str:
+    response = getattr(exc, "response", None)
+    code = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    if code == 401 and method == "getMe":
+        return "Telegram rejected this bot token. Check it in BotFather and reconnect."
+    if code == 401:
+        return (
+            "Telegram rejected the bot token during webhook setup. Recreate or reconnect the "
+            "bot token."
+        )
+    if code == 403:
+        return "Telegram denied this bot request. Check the bot's access and webhook permissions."
+    if code == 400 and method in {"setWebhook", "getWebhookInfo"}:
+        return (
+            "Telegram rejected the webhook. Check that PUBLIC_API_URL is publicly reachable "
+            "over HTTPS with a valid TLS certificate."
+        )
+    if isinstance(exc, (httpx2.TimeoutException, httpx2.NetworkError)):
+        return "Telegram is temporarily unreachable. Check the network and retry."
+    if method == "getMe":
+        return "Telegram could not validate this bot token. Check the token and retry."
+    return "Telegram webhook setup could not be verified. Check PUBLIC_API_URL and retry."
 
 
 class TelegramConnectRequest(BaseModel):
@@ -124,7 +197,8 @@ async def _telegram_api(token: str, method: str, payload: dict[str, Any] | None 
     response.raise_for_status()
     data = response.json()
     if not isinstance(data, dict) or data.get("ok") is not True:
-        raise ValueError("Telegram API rejected the request")
+        code = data.get("error_code") if isinstance(data, dict) else None
+        raise TelegramApiFailure(code if isinstance(code, int) else None)
     result = data.get("result")
     return result if isinstance(result, dict) else {}
 
@@ -137,10 +211,12 @@ async def connect_telegram(
     db: Session = Depends(get_db),
 ) -> TelegramConnectView:
     _require_workspace(db, workspace_id, user.id, write=True)
-    if not settings.integration_encryption_key:
-        raise HTTPException(status_code=503, detail="Configure INTEGRATION_ENCRYPTION_KEY first.")
-    if not settings.public_api_url or not settings.public_api_url.startswith("https://"):
-        raise HTTPException(status_code=503, detail="Configure the public HTTPS API URL first.")
+    encryption_error = secret_store_error()
+    if encryption_error:
+        raise HTTPException(status_code=503, detail=encryption_error)
+    api_url_error = _public_api_url_error(settings.public_api_url)
+    if api_url_error:
+        raise HTTPException(status_code=503, detail=api_url_error)
 
     token = payload.bot_token.get_secret_value()
     try:
@@ -148,7 +224,8 @@ async def connect_telegram(
     except Exception as exc:
         logger.warning("Telegram bot validation failed error_type=%s", type(exc).__name__)
         raise HTTPException(
-            status_code=422, detail="Telegram could not validate this bot token."
+            status_code=422 if getattr(exc, "status_code", None) == 401 else 502,
+            detail=_telegram_failure_detail(exc, "getMe"),
         ) from exc
     if bot.get("is_bot") is not True or not isinstance(bot.get("id"), int):
         raise HTTPException(status_code=422, detail="Telegram token did not identify a bot.")
@@ -189,15 +266,23 @@ async def connect_telegram(
                 "url": webhook_url,
                 "secret_token": webhook_secret,
                 "allowed_updates": ["message"],
-                "drop_pending_updates": True,
             },
         )
+        webhook_info = await _telegram_api(token, "getWebhookInfo")
+        if webhook_info.get("url") != webhook_url:
+            raise TelegramApiFailure(400)
     except Exception as exc:
         logger.warning("Telegram webhook registration failed error_type=%s", type(exc).__name__)
         db.rollback()
+        try:
+            await _telegram_api(token, "deleteWebhook")
+        except Exception as cleanup_error:
+            logger.warning(
+                "Telegram webhook cleanup failed error_type=%s", type(cleanup_error).__name__
+            )
         raise HTTPException(
             status_code=502,
-            detail="Bot token was validated, but Telegram could not register the webhook.",
+            detail=_telegram_failure_detail(exc, "setWebhook"),
         ) from exc
 
     integration.secret_ciphertext = encrypted
@@ -229,7 +314,7 @@ async def connect_telegram(
     except Exception:
         db.rollback()
         try:
-            await _telegram_api(token, "deleteWebhook", {"drop_pending_updates": True})
+            await _telegram_api(token, "deleteWebhook")
         except Exception as cleanup_error:
             logger.warning(
                 "Telegram webhook cleanup failed error_type=%s", type(cleanup_error).__name__
@@ -324,7 +409,10 @@ async def disconnect_telegram(
         return Response(status_code=204)
     try:
         token = decrypt_secret(integration.secret_ciphertext or "")
-        await _telegram_api(token, "deleteWebhook", {"drop_pending_updates": True})
+        await _telegram_api(token, "deleteWebhook")
+        webhook_info = await _telegram_api(token, "getWebhookInfo")
+        if webhook_info.get("url"):
+            raise TelegramApiFailure(502)
     except Exception as exc:
         logger.warning("Telegram webhook removal failed error_type=%s", type(exc).__name__)
         raise HTTPException(
@@ -422,7 +510,18 @@ async def telegram_webhook(
             status="pending",
         )
         db.add(chat)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            chat = db.scalar(
+                select(TelegramChat).where(
+                    TelegramChat.integration_id == integration.id,
+                    TelegramChat.telegram_chat_id == telegram_chat_id,
+                )
+            )
+            if chat is None:
+                raise
     else:
         chat.title = title
         if chat_data.get("username"):
@@ -476,5 +575,16 @@ async def telegram_webhook(
                     },
                 )
             )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        duplicate = db.scalar(
+            select(TelegramMessage.id).where(
+                TelegramMessage.chat_id == chat.id,
+                TelegramMessage.telegram_message_id == telegram_message_id,
+            )
+        )
+        if duplicate is None:
+            raise
     return {"ok": True}

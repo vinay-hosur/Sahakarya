@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { apiBaseUrl } from './api'
+import ProviderCatalogDetails, { type ProviderCatalogEntry } from './ProviderCatalogDetails'
 
 type Project = { id: string; name: string }
 type TelegramStatus = {
@@ -43,10 +44,16 @@ export default function TelegramIntegrationPanel({
   workspaceId,
   projects,
   canWrite,
+  catalogEntry,
+  encryptionConfigured,
+  encryptionDetail,
 }: {
   workspaceId: string
   projects: Project[]
   canWrite: boolean
+  catalogEntry?: ProviderCatalogEntry
+  encryptionConfigured: boolean
+  encryptionDetail: string
 }) {
   const [status, setStatus] = useState<TelegramStatus | null>(null)
   const [chats, setChats] = useState<TelegramChat[]>([])
@@ -165,14 +172,22 @@ export default function TelegramIntegrationPanel({
   }
 
   const connected = status?.status === 'connected'
+  const statusLabel = catalogEntry?.status === 'setup_incomplete'
+    ? 'Setup incomplete'
+    : catalogEntry?.status === 'error'
+      ? 'Needs attention'
+      : connected
+        ? 'Verified'
+        : 'Not connected'
 
   return (
     <article className="integration-card telegram-card">
       <div className="integration-card-top">
         <div className="integration-mark telegram">TG</div>
         <div><div className="card-kicker">BOT API · NEW MESSAGES</div><h3>Telegram</h3></div>
-        <span className={`integration-status ${connected ? 'connected' : 'not_configured'}`}><span className="small-dot" />{connected ? 'Connected' : 'Not connected'}</span>
+        <span className={`integration-status ${catalogEntry?.status === 'setup_incomplete' ? 'unsupported' : connected ? 'connected' : 'not_configured'}`}><span className="small-dot" />{statusLabel}</span>
       </div>
+      <ProviderCatalogDetails provider={catalogEntry} />
       {connected ? <>
         <p className="integration-help">Bot {status?.bot_username ? `@${status.bot_username}` : status?.bot_name || ''} is connected. Last verified {formatDate(status?.last_checked_at || null, 'not available')}. Only groups you enable below become searchable context.</p>
         {status?.last_error && <p className="integration-message" role="status">Latest integration error: {status.last_error}</p>}
@@ -191,15 +206,16 @@ export default function TelegramIntegrationPanel({
         {status?.last_error && <p className="integration-message" role="status">Latest integration error: {status.last_error}</p>}
         {status?.status === 'not_configured' && status.bot_username && <p className="integration-help">The bot is disconnected. Reconnect it below to resume message capture.</p>}
         <p className="integration-help">Create a bot with Telegram’s official BotFather, then enter its token here. SAHAKARYA validates it with getMe and registers a private webhook.</p>
+        {!encryptionConfigured && <p className="integration-unavailable" role="note">{encryptionDetail || 'Configure INTEGRATION_ENCRYPTION_KEY on the API before submitting the bot token.'}</p>}
         <form className="telegram-connect-form" onSubmit={(event) => void connect(event)}>
-          <label>BotFather token<input type="password" name="bot_token" autoComplete="off" minLength={20} maxLength={512} required /></label>
-          <button type="submit" disabled={busy}>{busy ? 'Connecting…' : 'Validate and connect bot'}</button>
+          <label>BotFather token<input type="password" name="bot_token" autoComplete="off" minLength={20} maxLength={512} required disabled={!encryptionConfigured} /></label>
+          <button type="submit" disabled={busy || !encryptionConfigured}>{busy ? 'Connecting…' : 'Validate and connect bot'}</button>
         </form>
       </> : <p className="integration-help">A workspace admin must connect the Telegram bot.</p>}
       <details className="telegram-instructions">
         <summary>Setup and Telegram limitations</summary>
         <ol>
-          <li>In Telegram, open <strong>@BotFather</strong>, create a bot, and copy its token directly into this form.</li>
+          <li>In Telegram, open <strong>@BotFather</strong>, create a bot, and copy its token directly into this form. In production, the API webhook must be reachable over HTTPS using the Render service URL in <code>PUBLIC_API_URL</code>; localhost cannot receive Telegram updates.</li>
           <li>Add the bot to the intended group. To receive ordinary group messages, turn off bot privacy mode using BotFather’s <code>/setprivacy</code>; otherwise Telegram sends only commands and mentions.</li>
           <li>Send a new text message in the group. It appears as pending until an admin associates it with a project or the workspace.</li>
         </ol>

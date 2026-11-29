@@ -1,0 +1,32 @@
+.provider-catalog-details {
+  margin-top: 0.8rem;
+  color: var(--muted, #667085);
+  font-size: 0.82rem;
+}
+
+.provider-catalog-details summary {
+  cursor: pointer;
+  color: var(--ink, #344054);
+  font-weight: 650;
+}
+
+.provider-catalog-details p {
+  margin: 0.55rem 0;
+}
+
+.provider-catalog-details code {
+  overflow-wrap: anywhere;
+}
+
+.provider-catalog-details ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.integration-status.connected-in-descope {
+  color: #75551c;
+}
+
+.integration-status.connected-in-descope .small-dot {
+  background: #b88024;
+}

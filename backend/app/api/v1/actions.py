@@ -707,7 +707,7 @@ async def execute_proposal(
     db.commit()
     db.refresh(execution)
 
-    endpoint = integration.config_json.get("endpoint") or PROVIDERS["github"]["endpoint"]
+    endpoint = PROVIDERS["github"]["endpoint"]
     marker = proposal.target_json["action_reference"]
     owner = proposal.target_json["owner"]
     repo = proposal.target_json["repo"]

@@ -1,5 +1,34 @@
 # Test report
 
+## Connector and Descope hardening — 2026-11-29
+
+Implemented on branch `codex/descope-connectors` from `origin/main` commit `c467f92`. All provider accounts in these tests are mocks or a local MCP test server; no live Descope, GitHub, Slack, or Telegram account was exercised.
+
+| Command/check | Result |
+| --- | --- |
+| `python -m pytest` from `backend` | Passed: 83 tests. Includes catalog mapping, Descope missing/bad management key, missing consent, denied provider token, GitHub encryption/auth/scope/network errors, allowlisted endpoint enforcement, Telegram webhook setup/verification, duplicate delivery, enable/pause, source evidence, and disconnect. |
+| `ruff check app tests` from `backend` | Passed. |
+| `ruff format --check app tests` from `backend` | Passed: 56 files formatted. |
+| `npm run lint` from `frontend` | Passed (oxlint, no warnings). |
+| `npm run build` from `frontend` | Passed: TypeScript and Vite production build. |
+| `git diff --check` | Passed. |
+
+The Descope path uses the official Python SDK `list_apps_with_user_token` method and compares returned app IDs only to the server allowlist. Catalog status **Connected in Descope** does not mark an adapter **Verified**. Token values, management keys, unknown app IDs, and provider response bodies are not returned in UI errors or API responses.
+
+Telegram tests mock `getMe`, webhook registration, and `getWebhookInfo`; no real bot token or public Telegram delivery was used. Group messages remain permission-filtered by explicit enable/pause and project association, and the existing assistant evidence contract was tested without changing assistant-owned files.
+
+### Required owner configuration before live checks
+
+- Render: `DESCOPE_PROJECT_ID`, `DESCOPE_MANAGEMENT_KEY` (private backend environment), matching `DESCOPE_GITHUB_OUTBOUND_APP_ID=github` and `DESCOPE_SLACK_OUTBOUND_APP_ID=slack`, and a stable generated `INTEGRATION_ENCRYPTION_KEY`.
+- Cloudflare Pages: `VITE_DESCOPE_PROJECT_ID` and `VITE_DESCOPE_FLOW_ID=sahakarya-sign-up-or-in`. No Outbound ID override or management key belongs in frontend variables.
+- Descope: create GitHub and Slack Outbound Apps with those IDs in the same project; allow the Pages origin for their connect/return flow and permit list/fetch/revoke management operations.
+- Render Telegram webhook: `PUBLIC_API_URL=https://sahakarya-api.onrender.com` (or the actual public API origin), HTTPS, valid TLS, no path, and publicly reachable by Telegram. Use BotFather `/newbot`; use `/setprivacy` and disable privacy only if ordinary group messages should be captured.
+- GitHub: use the Integrations UI with a fine-grained PAT limited to selected repositories; grant Metadata/Contents read for private repository reads, optional Issues/Pull Requests read for search, and Issues write only for the separate reviewed action.
+
+No real issue was created. Live Descope/connector consent, GitHub MCP account authorization, Slack OAuth or Outbound access, and Telegram webhook delivery remain unverified until the owner configures those services.
+
+---
+
 **Run date:** 2026-11-27  
 **Published revision:** `a2d46c6` on `main`.
 

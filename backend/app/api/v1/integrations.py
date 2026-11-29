@@ -18,8 +18,19 @@ from starlette.responses import RedirectResponse
 
 from app.api.v1.auth import current_user
 from app.core.config import settings
-from app.core.descope import delete_outbound_user_token, fetch_outbound_token
-from app.core.secret_store import SecretStoreUnavailable, decrypt_secret, encrypt_secret
+from app.core.descope import (
+    delete_outbound_user_token,
+    fetch_outbound_token,
+    list_outbound_user_app_ids,
+    outbound_error_detail,
+)
+from app.core.integration_providers import MCP_PROVIDERS, PROVIDER_REGISTRY
+from app.core.secret_store import (
+    SecretStoreUnavailable,
+    decrypt_secret,
+    encrypt_secret,
+    secret_store_error,
+)
 from app.db.session import get_db
 from app.models.entities import (
     AuditEvent,
@@ -35,11 +46,11 @@ oauth_router = APIRouter(prefix="/integrations/slack/oauth", tags=["integrations
 
 Provider = Literal["github", "slack"]
 PROVIDERS: dict[Provider, dict[str, str]] = {
-    "github": {
-        "display_name": "GitHub",
-        "endpoint": "https://api.githubcopilot.com/mcp/",
-    },
-    "slack": {"display_name": "Slack", "endpoint": "https://mcp.slack.com/mcp"},
+    provider: {
+        "display_name": str(details["display_name"]),
+        "endpoint": str(details["endpoint"]),
+    }
+    for provider, details in MCP_PROVIDERS.items()
 }
 
 
@@ -64,6 +75,33 @@ class IntegrationView(BaseModel):
     last_error: str | None
     capabilities: list[dict]
     credential_configured: bool
+
+
+class ProviderCatalogEntry(BaseModel):
+    id: str
+    display_name: str
+    auth_method: str
+    endpoint: str
+    protocol: str
+    read_capabilities: list[str]
+    verification_behavior: str
+    status: str
+    status_detail: str | None
+    descope_connection_status: str
+    descope_app_id: str | None
+    credential_configured: bool
+    last_checked_at: datetime | None
+    last_error: str | None
+    capabilities: list[dict]
+
+
+class ProviderCatalogView(BaseModel):
+    providers: list[ProviderCatalogEntry]
+    descope_status: str
+    descope_detail: str | None
+    unsupported_descope_app_count: int
+    encryption_status: str
+    encryption_detail: str | None
 
 
 async def discover_mcp(
@@ -110,6 +148,45 @@ def _view(integration: Integration) -> IntegrationView:
             integration.secret_ciphertext or integration.connected_by_user_id
         ),
     )
+
+
+def _provider_failure_message(exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    code = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    if code == 401:
+        return (
+            "The provider rejected this token. Check that it is valid and has not expired, "
+            "then reconnect."
+        )
+    if code == 403:
+        return (
+            "The provider denied access. Add the required read permissions or organization "
+            "approval "
+            "to the token, then reconnect."
+        )
+    if code == 404:
+        return (
+            "The configured provider endpoint did not recognize the MCP path. Check provider "
+            "setup or availability, then retry."
+        )
+    if isinstance(exc, (httpx2.TimeoutException, httpx2.NetworkError)):
+        return "The provider is temporarily unreachable. Check the network and retry."
+    return (
+        "MCP handshake or capability discovery failed. Check provider setup and permissions, "
+        "then retry."
+    )
+
+
+def _descope_management_error(exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    code = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    if code == 401:
+        return "Descope rejected its management key. Check DESCOPE_MANAGEMENT_KEY on the backend."
+    if code == 403:
+        return "Descope denied management access. Check the key permissions and project ID."
+    if isinstance(exc, (httpx2.TimeoutException, httpx2.NetworkError)):
+        return "Descope is temporarily unreachable. Retry the connection in a moment."
+    return "Descope connection status could not be checked. Check backend configuration and retry."
 
 
 def _require_workspace(
@@ -184,6 +261,165 @@ def list_integrations(
     return [_view(integration) for integration in integrations]
 
 
+@router.get("/catalog", response_model=ProviderCatalogView)
+async def integration_catalog(
+    workspace_id: UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> ProviderCatalogView:
+    _require_workspace(db, workspace_id, user.id)
+    integrations = {
+        integration.provider: integration
+        for integration in db.scalars(
+            select(Integration).where(Integration.workspace_id == workspace_id)
+        ).all()
+    }
+
+    connected_app_ids: set[str] = set()
+    descope_status = "not_enabled"
+    descope_detail = None
+    if settings.descope_auth_configured:
+        if (
+            not settings.descope_management_key
+            or not settings.descope_management_key.get_secret_value().strip()
+        ):
+            descope_status = "setup_incomplete"
+            descope_detail = (
+                "Configure DESCOPE_MANAGEMENT_KEY on the backend to check Descope Outbound Apps."
+            )
+        elif not user.descope_user_id:
+            descope_status = "session_incomplete"
+            descope_detail = "Sign out and sign in with Descope again to check your connected apps."
+        else:
+            try:
+                connected_app_ids = await asyncio.to_thread(
+                    list_outbound_user_app_ids, user.descope_user_id
+                )
+                descope_status = "ready"
+            except Exception as exc:
+                logger.warning("Descope app status failed error_type=%s", type(exc).__name__)
+                descope_status = "error"
+                descope_detail = _descope_management_error(exc)
+
+    supported_app_ids = {
+        settings.descope_outbound_app_id(provider)
+        for provider in MCP_PROVIDERS
+        if settings.descope_outbound_app_id(provider)
+    }
+    unsupported_count = (
+        len(connected_app_ids - supported_app_ids) if descope_status == "ready" else 0
+    )
+    encryption_detail = secret_store_error()
+    encryption_status = "ready" if encryption_detail is None else "setup_incomplete"
+
+    entries = []
+    for provider, details in PROVIDER_REGISTRY.items():
+        integration = integrations.get(provider)
+        app_id = settings.descope_outbound_app_id(provider) if provider in MCP_PROVIDERS else ""
+        descope_connection_status = "not_applicable"
+        if app_id and settings.descope_auth_configured:
+            if descope_status == "ready":
+                descope_connection_status = (
+                    "connected" if app_id in connected_app_ids else "not_connected"
+                )
+            else:
+                descope_connection_status = "unavailable"
+
+        status_detail = None
+        if integration and integration.secret_ciphertext and encryption_detail:
+            provider_status = "setup_incomplete"
+            status_detail = encryption_detail
+        elif (
+            integration
+            and integration.config_json.get("auth_provider") == "descope_outbound"
+            and settings.descope_auth_configured
+            and descope_status != "ready"
+        ):
+            provider_status = "setup_incomplete"
+            status_detail = descope_detail
+        elif integration and integration.status == "error":
+            provider_status = "error"
+            status_detail = integration.last_error or "Provider verification failed."
+        elif integration and integration.status == "connected":
+            provider_status = "verified"
+            if (
+                integration.config_json.get("auth_provider") == "descope_outbound"
+                and descope_connection_status == "not_connected"
+                and integration.connected_by_user_id == user.id
+            ):
+                provider_status = "not_connected"
+                status_detail = (
+                    "Descope no longer reports this user's consented token. Reconnect the provider."
+                )
+            elif integration.config_json.get("auth_provider") == "descope_outbound":
+                if descope_connection_status == "connected":
+                    status_detail = "Connected in Descope and verified by MCP capability discovery."
+                elif descope_connection_status == "unavailable":
+                    status_detail = (
+                        "Previously verified by MCP; current Descope connection status could not "
+                        "be checked."
+                    )
+                elif integration.connected_by_user_id != user.id:
+                    status_detail = (
+                        "Workspace adapter was verified using a teammate's Descope connection."
+                    )
+                else:
+                    status_detail = "Connected in Descope and verified by MCP capability discovery."
+            else:
+                status_detail = "Provider handshake and capability verification succeeded."
+        elif descope_connection_status == "connected":
+            provider_status = "connected_in_descope"
+            status_detail = (
+                "Connected in Descope; complete SAHAKARYA adapter verification to use this source."
+            )
+        elif settings.descope_auth_configured and descope_status in {
+            "setup_incomplete",
+            "session_incomplete",
+            "error",
+        }:
+            provider_status = "setup_incomplete"
+            status_detail = descope_detail
+        else:
+            provider_status = "not_connected"
+            if descope_connection_status == "not_connected":
+                status_detail = (
+                    "Not connected in Descope. Connect the provider and approve its requested "
+                    "access."
+                )
+
+        entries.append(
+            ProviderCatalogEntry(
+                id=provider,
+                display_name=str(details["display_name"]),
+                auth_method=str(details["auth_method"]),
+                endpoint=str(details["endpoint"]),
+                protocol=str(details["protocol"]),
+                read_capabilities=list(details["read_capabilities"]),
+                verification_behavior=str(details["verification_behavior"]),
+                status=provider_status,
+                status_detail=status_detail,
+                descope_connection_status=descope_connection_status,
+                descope_app_id=app_id or None,
+                credential_configured=bool(
+                    integration
+                    and (integration.secret_ciphertext or integration.connected_by_user_id)
+                ),
+                last_checked_at=integration.last_checked_at if integration else None,
+                last_error=integration.last_error if integration else None,
+                capabilities=integration.capabilities_json if integration else [],
+            )
+        )
+
+    return ProviderCatalogView(
+        providers=entries,
+        descope_status=descope_status,
+        descope_detail=descope_detail,
+        unsupported_descope_app_count=unsupported_count,
+        encryption_status=encryption_status,
+        encryption_detail=encryption_detail,
+    )
+
+
 @router.post("/{provider}/connect", response_model=IntegrationView)
 async def connect_integration(
     workspace_id: UUID,
@@ -250,6 +486,8 @@ async def connect_integration(
         protocol_version, server_info, capabilities = await discover_mcp(
             provider_config["endpoint"], token
         )
+        if not capabilities:
+            raise ValueError("MCP server returned no capabilities")
         integration.status = "connected"
         integration.last_error = None
         integration.last_checked_at = datetime.now(UTC)
@@ -268,11 +506,12 @@ async def connect_integration(
             "tool_names": [tool.get("name", "") for tool in capabilities],
         }
     except Exception as exc:
+        error_message = _provider_failure_message(exc)
         logger.warning(
             "MCP verification failed provider=%s error_type=%s", provider, type(exc).__name__
         )
         integration.status = "error"
-        integration.last_error = "MCP connection or capability discovery failed"
+        integration.last_error = error_message
         integration.last_checked_at = datetime.now(UTC)
         integration.capabilities_json = []
         audit_details = {"provider": provider, "status": "error", "error_type": type(exc).__name__}
@@ -318,10 +557,46 @@ async def complete_descope_outbound_connection(
     provider_config = PROVIDERS[provider]
     app_id = settings.descope_outbound_app_id(provider)
     try:
+        connected_app_ids = await asyncio.to_thread(
+            list_outbound_user_app_ids, user.descope_user_id
+        )
+    except Exception as exc:
+        logger.warning(
+            "Descope app status failed provider=%s error_type=%s",
+            provider,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_descope_management_error(exc),
+        ) from exc
+    if app_id not in connected_app_ids:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"No consented Descope token was found for {provider_config['display_name']}. "
+                "Connect the app in Descope and approve its requested access first."
+            ),
+        )
+    try:
         token = await asyncio.to_thread(fetch_outbound_token, app_id, user.descope_user_id)
+    except Exception as exc:
+        logger.warning(
+            "Descope outbound token failed provider=%s error_type=%s",
+            provider,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=outbound_error_detail(exc, provider_config["display_name"]),
+        ) from exc
+
+    try:
         protocol_version, server_info, capabilities = await discover_mcp(
             provider_config["endpoint"], token
         )
+        if not capabilities:
+            raise ValueError("MCP server returned no capabilities")
     except Exception as exc:
         logger.warning(
             "Descope outbound verification failed provider=%s error_type=%s",
@@ -330,7 +605,7 @@ async def complete_descope_outbound_connection(
         )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"{provider_config['display_name']} authorization or MCP verification failed.",
+            detail=_provider_failure_message(exc),
         ) from exc
 
     integration = db.scalar(
@@ -463,10 +738,11 @@ def start_slack_oauth(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Configure Slack client ID, client secret, and HTTPS callback URL first.",
         )
-    if not settings.integration_encryption_key:
+    encryption_error = secret_store_error()
+    if encryption_error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Configure INTEGRATION_ENCRYPTION_KEY before connecting Slack.",
+            detail=encryption_error,
         )
     scopes = [scope.strip() for scope in settings.slack_user_scopes.split(",") if scope.strip()]
     if not scopes:
@@ -575,6 +851,8 @@ async def slack_oauth_callback(
         protocol_version, server_info, capabilities = await discover_mcp(
             PROVIDERS["slack"]["endpoint"], token
         )
+        if not capabilities:
+            raise ValueError("MCP server returned no capabilities")
     except Exception as exc:
         logger.warning("Slack OAuth verification failed error_type=%s", type(exc).__name__)
         return _slack_result_redirect("connect_error")

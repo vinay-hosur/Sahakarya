@@ -51,6 +51,40 @@ def fetch_outbound_token(app_id: str, descope_user_id: str) -> str:
     return access_token
 
 
+def list_outbound_user_app_ids(descope_user_id: str) -> set[str]:
+    result = descope_client(
+        require_management_key=True
+    ).mgmt.outbound_application.list_apps_with_user_token(descope_user_id)
+    app_ids = result.get("appIds") if isinstance(result, dict) else None
+    if not isinstance(app_ids, list) or any(not isinstance(app_id, str) for app_id in app_ids):
+        raise ValueError("Descope returned an invalid connected-app list")
+    return set(app_ids)
+
+
+def outbound_error_detail(exc: Exception, provider_name: str) -> str:
+    """Turn Descope errors into actionable messages without exposing SDK details."""
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status_code is None and response is not None:
+        status_code = getattr(response, "status_code", None)
+
+    if status_code == 401:
+        return "Descope rejected its management key. Check DESCOPE_MANAGEMENT_KEY on the backend."
+    if status_code == 403:
+        return (
+            f"Descope denied access to this user's {provider_name} token. Check Outbound App "
+            "consent and access policies."
+        )
+    if status_code == 404:
+        return (
+            f"No consented Descope token was found for {provider_name}. Connect the app in Descope "
+            "and approve its requested access."
+        )
+    if "timeout" in type(exc).__name__.lower() or "connection" in type(exc).__name__.lower():
+        return "Descope is temporarily unreachable. Retry the connection in a moment."
+    return "Descope could not provide the provider token. Check its setup and retry."
+
+
 def delete_outbound_user_token(app_id: str, descope_user_id: str) -> None:
     if not app_id:
         raise DescopeNotConfigured("Descope Outbound App ID is not configured")

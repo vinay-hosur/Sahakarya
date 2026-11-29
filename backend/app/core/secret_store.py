@@ -19,6 +19,14 @@ def _fernet() -> Fernet:
         raise SecretStoreUnavailable("INTEGRATION_ENCRYPTION_KEY is invalid") from exc
 
 
+def secret_store_error() -> str | None:
+    try:
+        _fernet()
+    except SecretStoreUnavailable as exc:
+        return str(exc)
+    return None
+
+
 def encrypt_secret(value: str) -> str:
     return _fernet().encrypt(value.encode("utf-8")).decode("ascii")
 
