@@ -69,4 +69,4 @@ services:
       - key: PUBLIC_APP_URL
         value: https://sahakarya.pages.dev
       - key: PUBLIC_API_URL
-        value: https://sahakarya-api-ewnx.onrender.com
+        value: https://sahakarya-api.onrender.com

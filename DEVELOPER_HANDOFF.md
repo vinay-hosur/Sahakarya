@@ -4,7 +4,7 @@
 
 **Repository:** [vinay-hosur/Sahakarya](https://github.com/vinay-hosur/Sahakarya)
 
-**Restoration branch:** `codex/restore-limitless-app`, based on GitHub `main` (`fe527b6`); record the restoration commit SHA after it is pushed.
+**Restoration commit:** `e517587` on GitHub `main`, restoring the local Limitless feature set while retaining Descope auth/provider support.
 
 **Purpose:** Give a new developer enough product, architecture, implementation, verification, and deployment context to continue work in a separate Codex session.
 
@@ -194,10 +194,10 @@ For this restoration, local verification completed on 29 November 2026: **75 bac
 The prior deployment report records these historical URLs:
 
 - Web UI: [https://sahakarya.pages.dev](https://sahakarya.pages.dev)
-- API: [https://sahakarya-api-ewnx.onrender.com](https://sahakarya-api-ewnx.onrender.com)
-- Health: `https://sahakarya-api-ewnx.onrender.com/health/ready`
+- API: [https://sahakarya-api.onrender.com](https://sahakarya-api.onrender.com)
+- Health: `https://sahakarya-api.onrender.com/health/ready`
 
-The restored code has **not yet been verified as deployed**. Verify the Pages build revision and `/health/ready` before claiming this restoration is live. Render Free may sleep and wake slowly. Neon/Cloudflare/model quotas are independent. Deployment host URLs may change; use the signed-in provider dashboards if a URL no longer works.
+Commit `e517587` is deployed on Render. The Cloudflare Pages production bundle matches the local build, its `/api/v1/meta` proxy reaches the API, and Render `/health/ready` reports ready with the database available. Live API metadata reports Gemini (`gemini-3.1-flash-lite`) and xAI (`grok-4.3`) configured, Descope auth enabled, and Slack OAuth configured. Descope outbound connections are not configured; R2 storage and invitation email are also not configured. A Neon project exists in the account, but the deployed `DATABASE_URL` target has not been verified, so do not claim production is using Neon until that is confirmed in Render. Render Free may sleep and wake slowly; Neon/Cloudflare/model quotas are independent.
 
 Live GitHub, Slack OAuth, Telegram bot delivery, R2, Resend email, and successful current model synthesis require real account configuration and have not all been demonstrated end-to-end. A GitHub MCP “Verified” badge is only handshake/tool discovery. Automated test success is not a live integration smoke test.
 
