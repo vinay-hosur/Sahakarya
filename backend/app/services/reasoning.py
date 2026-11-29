@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import httpx2
@@ -258,6 +259,7 @@ async def reason_over_context(
     provider: str | None = None,
     history: list[dict[str, str]] | None = None,
     allow_empty_context: bool = False,
+    max_output_tokens: int = 1200,
 ) -> dict | None:
     if not settings.reasoning_configured:
         return None
@@ -324,7 +326,13 @@ async def reason_over_context(
             "evidence, say what is missing and ask a useful follow-up. Never claim to have "
             "created, sent, or changed anything. Return one JSON object matching the schema."
         )
-    body = _provider_body(provider_id, model, instructions, input_value)
+    body = _provider_body(
+        provider_id,
+        model,
+        instructions,
+        input_value,
+        max_output_tokens=max_output_tokens,
+    )
     url, headers = _provider_request(provider_id, api_key, model)
     try:
         async with httpx2.AsyncClient(
@@ -450,6 +458,20 @@ async def reason_over_context(
             {"title": action_title, "description": action_description} if action_title else None
         ),
     }
+
+
+async def check_reasoning_provider(provider: str) -> dict[str, str]:
+    """Make a minimal, context-free request to verify the configured provider."""
+    result = await reason_over_context(
+        SimpleNamespace(prompt="This is a connection check. Reply briefly."),
+        [],
+        provider=provider,
+        allow_empty_context=True,
+        max_output_tokens=200,
+    )
+    if result is None:
+        raise ReasoningUnavailable("The selected reasoning provider is not configured")
+    return {"provider": result["provider"], "model": result["model"]}
 
 
 async def propose_native_tasks(

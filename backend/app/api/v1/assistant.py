@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -31,6 +32,9 @@ from app.services.reasoning import (
     ReasoningUnavailable,
     propose_native_tasks,
     reason_over_context,
+)
+from app.services.reasoning import (
+    check_reasoning_provider as run_provider_check,
 )
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/assistant", tags=["workspace assistant"])
@@ -124,6 +128,12 @@ class TaskProposalView(BaseModel):
     needs_more_context: bool
     tasks: list[SuggestedTaskView]
     usage: dict[str, int] | None
+
+
+class ProviderCheckView(BaseModel):
+    status: Literal["ready"]
+    provider: str
+    model: str
 
 
 def _workspace_role(db: Session, workspace_id: UUID, user_id: UUID, *, write: bool = False) -> str:
@@ -546,6 +556,31 @@ async def send_message(
     db.commit()
     db.refresh(assistant_message)
     return _message_view(db, assistant_message)
+
+
+@router.post("/providers/{provider}/check", response_model=ProviderCheckView)
+async def check_provider_connection(
+    workspace_id: UUID,
+    provider: Literal["openai", "anthropic", "gemini", "groq", "xai", "cloudflare"],
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> ProviderCheckView:
+    _workspace_role(db, workspace_id, user.id)
+    if not settings.reasoning_credentials(provider):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"{provider} is not configured for this API. Add its API key and model to the "
+                "backend environment, then restart or redeploy the API."
+            ),
+        )
+    try:
+        result = await run_provider_check(provider)
+    except ReasoningProviderLimit as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ReasoningUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return ProviderCheckView(status="ready", **result)
 
 
 @router.get("/memories", response_model=list[AssistantMemoryView])

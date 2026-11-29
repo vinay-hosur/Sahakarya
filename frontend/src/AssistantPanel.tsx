@@ -85,6 +85,8 @@ export default function AssistantPanel({
   const [memoryDraft, setMemoryDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [memoryBusy, setMemoryBusy] = useState(false)
+  const [providerCheckBusy, setProviderCheckBusy] = useState(false)
+  const [providerCheckMessage, setProviderCheckMessage] = useState('')
   const [detail, setDetail] = useState('')
   const endpoint = `${apiBaseUrl}/api/v1/workspaces/${workspaceId}/assistant`
 
@@ -159,6 +161,26 @@ export default function AssistantPanel({
     }
   }
 
+  async function checkProvider() {
+    if (!provider || providerCheckBusy) return
+    setProviderCheckBusy(true)
+    setProviderCheckMessage('Checking the selected model…')
+    try {
+      const response = await fetch(`${endpoint}/providers/${encodeURIComponent(provider)}/check`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      })
+      const payload = await response.json()
+      if (!response.ok) throw new Error(errorDetail(payload, 'The model connection check failed.'))
+      setProviderCheckMessage(`${payload.provider} · ${payload.model} responded successfully.`)
+    } catch (error) {
+      setProviderCheckMessage(error instanceof Error ? error.message : 'The model connection check failed.')
+    } finally {
+      setProviderCheckBusy(false)
+    }
+  }
+
   async function removeMemory(memoryId: string) {
     setMemoryBusy(true)
     try {
@@ -193,7 +215,12 @@ export default function AssistantPanel({
         </div>
         <div className="assistant-controls">
           <label>Project context<select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">Entire workspace</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-          <label>AI model<select value={provider} onChange={(event) => setSelectedProvider(event.target.value)} disabled={!providers.length}>{providers.length ? providers.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.model}</option>) : <option value="">No model configured</option>}</select></label>
+          <div className="assistant-model-control">
+            <label>AI model<select value={provider} onChange={(event) => { setSelectedProvider(event.target.value); setProviderCheckMessage('') }} disabled={!providers.length}>{providers.length ? providers.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.model}</option>) : <option value="">No model configured</option>}</select></label>
+            {providers.length > 0 && <button type="button" className="assistant-provider-check" onClick={() => void checkProvider()} disabled={providerCheckBusy || busy}>{providerCheckBusy ? 'Checking…' : 'Test model'}</button>}
+            {providerCheckMessage && <p className="assistant-provider-status" role="status">{providerCheckMessage}</p>}
+            {!providers.length && <p className="assistant-provider-help">No AI provider is configured for this API. Add a provider key and model to <code>backend/.env</code> for local use, or the Render API service environment for the deployed app, then restart/redeploy the API. Keep keys server-side.</p>}
+          </div>
         </div>
       </header>
 

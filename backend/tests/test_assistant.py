@@ -212,6 +212,64 @@ def test_workspace_assistant_requires_a_configured_model(monkeypatch) -> None:
     asyncio.run(_exercise_api(scenario))
 
 
+def test_provider_connection_check_is_authenticated_and_does_not_save_a_message(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        type(settings),
+        "reasoning_credentials",
+        lambda self, provider: ("private-test-key", "test-model"),
+    )
+    captured: dict[str, str] = {}
+
+    async def fake_check(provider: str) -> dict[str, str]:
+        captured["provider"] = provider
+        return {"provider": provider, "model": "test-model"}
+
+    monkeypatch.setattr(assistant_api, "run_provider_check", fake_check)
+
+    async def scenario(client: httpx.AsyncClient, sessions: sessionmaker) -> None:
+        owner = await _register(client, "provider-check@example.com", "Provider Check")
+        workspace_id = owner["workspaces"][0]["id"]
+        response = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/assistant/providers/gemini/check"
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "status": "ready",
+            "provider": "gemini",
+            "model": "test-model",
+        }
+        assert captured == {"provider": "gemini"}
+        with sessions() as db:
+            assert db.scalar(select(AssistantMessage.id)) is None
+            assert (
+                db.scalar(
+                    select(AuditEvent.id).where(
+                        AuditEvent.event_type == "assistant.message_created"
+                    )
+                )
+                is None
+            )
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_provider_connection_check_explains_missing_server_configuration(monkeypatch) -> None:
+    monkeypatch.setattr(type(settings), "reasoning_credentials", lambda self, provider: None)
+
+    async def scenario(client: httpx.AsyncClient, _: sessionmaker) -> None:
+        owner = await _register(client, "provider-unconfigured@example.com", "No Provider")
+        workspace_id = owner["workspaces"][0]["id"]
+        response = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/assistant/providers/gemini/check"
+        )
+        assert response.status_code == 503
+        assert "Add its API key and model to the backend environment" in response.json()["detail"]
+
+    asyncio.run(_exercise_api(scenario))
+
+
 def test_project_task_proposals_are_cited_and_require_user_creation(monkeypatch) -> None:
     monkeypatch.setattr(settings, "openai_api_key", SecretStr("test-provider-key"))
     monkeypatch.setattr(settings, "openai_model", "test-model")

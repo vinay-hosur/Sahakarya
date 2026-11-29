@@ -1682,6 +1682,12 @@ h1 em {
 .assistant-controls { display: grid; grid-template-columns: repeat(2, minmax(150px, 1fr)); gap: 9px; width: min(100%, 490px); }
 .assistant-controls label { display: grid; gap: 6px; color: #53627a; font-size: 10px; font-weight: 800; }
 .assistant-controls select { min-height: 39px; min-width: 0; padding: 0 10px; border: 1px solid #d7dfeb; border-radius: 8px; background: #fff; color: #1f304f; font: inherit; font-size: 10px; }
+.assistant-model-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 7px; min-width: 0; }
+.assistant-provider-check { min-height: 39px; padding: 0 11px; border: 1px solid #d7dfeb; border-radius: 8px; background: #fff; color: #233654; font: inherit; font-size: 10px; font-weight: 800; cursor: pointer; }
+.assistant-provider-check:disabled { opacity: .55; cursor: wait; }
+.assistant-provider-status,.assistant-provider-help { grid-column: 1 / -1; margin: 0; color: #61728a; font-size: 9px; font-weight: 500; line-height: 1.5; }
+.assistant-provider-help { padding: 8px 9px; border: 1px solid #e2e9f2; border-radius: 8px; background: #f8fafc; }
+.assistant-provider-help code { color: #263c5b; font-size: 9px; }
 
 .assistant-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(250px, .78fr); gap: 17px; margin-top: 18px; align-items: stretch; }
 .assistant-conversation,.assistant-memory-panel { min-width: 0; border: 1px solid #e1e7ef; border-radius: 13px; background: #fff; }
