@@ -52,6 +52,6 @@ Acceptance: answers about a project cite stored, permission-visible records and 
 ## Demo and production readiness
 
 - Reproducible setup, seed data clearly labeled as demo data, deployment guidance, backup/retention policy, rate limiting, error monitoring, and real integration smoke checks.
-- Free deployment is prepared for Render API + Neon database + Cloudflare Pages; publishing and provisioning still need signed-in provider accounts. Live providers need owner-managed credentials.
+- Free demo hosting is deployed on Render (API, static site, PostgreSQL). The API readiness check passed on 2026-11-29. The free database expires after 30 days; durable database migration, secrets, live-provider smoke checks, backup/monitoring, and rate limiting remain.
 - No feature is marked complete until automated checks and, where relevant, a real external smoke test are recorded.
 

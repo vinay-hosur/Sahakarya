@@ -56,9 +56,9 @@ Open `http://localhost:8080`. The stack starts PostgreSQL, applies Alembic migra
 
 ### Free managed deployment
 
-The included [`render.yaml`](render.yaml) creates one free Docker API service in Ohio, alongside the existing Neon Free PostgreSQL project. Cloudflare Pages serves the React app and same-origin REST/WebSocket proxy. This avoids Render's 30-day free database expiration while keeping app hosting within the free tiers. Expect the Render API to sleep after 15 minutes idle and wake slowly; Neon and Cloudflare have usage caps, and AI provider usage is separate. Current limits are documented by [Render](https://render.com/docs/free), [Neon](https://neon.com/blog/neon-free-plan-1-gb-per-project), and [Cloudflare](https://developers.cloudflare.com/workers/platform/limits/).
+The current free demo is deployed on Render: [web app](https://sahakarya-web.onrender.com), [API health](https://sahakarya-api-ewnx.onrender.com/health/ready), and a Render Free PostgreSQL database. The API can sleep after 15 minutes idle, and the free database expires after 30 days; this is a demo environment, not durable production hosting. See [DEPLOYMENT.md](DEPLOYMENT.md) for the live configuration and limits, and [DEVELOPER_HANDOFF.md](DEVELOPER_HANDOFF.md) for project history, the SRS summary, implementation status, and next steps.
 
-Follow [DEPLOYMENT.md](DEPLOYMENT.md): create the Neon database, deploy the Render Blueprint with its pooled `DATABASE_URL`, then deploy `frontend/` to Cloudflare Pages with `API_BASE_URL` pointing at Render. Add the Pages origin to Render's `CORS_ORIGINS`, `PUBLIC_APP_URL`, and `SLACK_FRONTEND_URL`; set `PUBLIC_API_URL` to the Render API URL. Keep the generated `INTEGRATION_ENCRYPTION_KEY` stable. AI, Resend, and storage credentials belong only in Render's secret settings; GitHub and Telegram credentials are submitted through **Integrations**. Never put credentials in chat, source files, or `VITE_` variables.
+The Render Blueprint uses manual deploys. After pushing to the public repository, sync/deploy the Blueprint in Render when a change should go live. Keep management and provider keys in Render's secret settings; never commit them or put them in VITE_ variables.
 
 ## Accounts and workspaces
 

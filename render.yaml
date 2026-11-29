@@ -10,7 +10,7 @@ databases:
 services:
   - type: web
     name: sahakarya-api
-    repo: https://github.com/shashank-yende/sahakarya-mcp-project
+    repo: https://github.com/vinay-hosur/Sahakarya
     branch: main
     runtime: docker
     region: ohio
@@ -55,7 +55,7 @@ services:
 
   - type: web
     name: sahakarya-web
-    repo: https://github.com/shashank-yende/sahakarya-mcp-project
+    repo: https://github.com/vinay-hosur/Sahakarya
     branch: main
     runtime: static
     rootDir: frontend
