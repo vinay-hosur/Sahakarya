@@ -5,8 +5,8 @@ import App from './App.tsx'
 import {
   DescopeApplicationProvider,
   DescopeRuntime,
-  descopeProjectId,
 } from './DescopeRuntime'
+import { descopeProjectId } from './descopeConfig'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -477,9 +477,7 @@ async def send_message(
         .order_by(AssistantMessage.created_at.desc(), AssistantMessage.id.desc())
         .limit(4)
     ).all()
-    history = [
-        {"role": row.role, "content": row.content[:600]} for row in reversed(history_rows)
-    ]
+    history = [{"role": row.role, "content": row.content[:600]} for row in reversed(history_rows)]
     sources = [
         source
         for source in _workspace_evidence(db, workspace_id, payload.prompt, payload.project_id)
@@ -542,7 +540,10 @@ async def send_message(
         except ReasoningUnavailable as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         if answer is None:
-            raise HTTPException(status_code=503, detail="The selected AI provider is not configured.")
+            raise HTTPException(
+                status_code=503,
+                detail="The selected AI provider is not configured.",
+            )
 
     citation_sources = {str(source.id): source for source in sources}
     citations = [

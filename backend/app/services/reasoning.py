@@ -262,8 +262,7 @@ def _bounded_history(history: list[dict[str, str]] | None) -> list[dict[str, str
     total_characters = 0
     for message in (history or [])[-MAX_RECENT_CONVERSATION_MESSAGES:]:
         remaining = (
-            MAX_RECENT_CONVERSATION_MESSAGES * MAX_RECENT_CONVERSATION_CHARACTERS
-            - total_characters
+            MAX_RECENT_CONVERSATION_MESSAGES * MAX_RECENT_CONVERSATION_CHARACTERS - total_characters
         )
         if remaining <= 0:
             break

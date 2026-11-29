@@ -34,6 +34,8 @@ services:
         value: "15"
       - key: SESSION_COOKIE_SECURE
         value: "true"
+      - key: SESSION_COOKIE_SAMESITE
+        value: none
       - key: DESCOPE_PROJECT_ID
         value: P3MemRHCqz0hgbvFrtzipV0sIVok
       - key: DESCOPE_GITHUB_OUTBOUND_APP_ID
@@ -42,10 +44,18 @@ services:
         value: slack
       - key: INTEGRATION_ENCRYPTION_KEY
         generateValue: true
-      - key: OPENAI_MODEL
-        value: gpt-5-mini
+      - key: DESCOPE_MANAGEMENT_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: XAI_API_KEY
+        sync: false
+      - key: XAI_MODEL
+        value: grok-4.3
       - key: DEFAULT_REASONING_PROVIDER
-        value: openai
+        value: gemini
       - key: CORS_ORIGINS
         value: https://sahakarya-web.onrender.com
       - key: PUBLIC_APP_URL

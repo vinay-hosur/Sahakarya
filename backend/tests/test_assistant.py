@@ -193,21 +193,52 @@ def test_workspace_assistant_persists_grounded_messages_and_manageable_memory(mo
 
 
 def test_workspace_assistant_requires_a_configured_model(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "openai_api_key", None)
-    monkeypatch.setattr(settings, "openai_model", None)
-    monkeypatch.setattr(settings, "anthropic_api_key", None)
-    monkeypatch.setattr(settings, "anthropic_model", None)
-    monkeypatch.setattr(settings, "gemini_api_key", None)
-    monkeypatch.setattr(settings, "gemini_model", None)
+    for provider in ("openai", "anthropic", "gemini", "groq", "xai"):
+        monkeypatch.setattr(settings, f"{provider}_api_key", None)
+        monkeypatch.setattr(settings, f"{provider}_model", None)
+    monkeypatch.setattr(settings, "cloudflare_api_token", None)
+    monkeypatch.setattr(settings, "cloudflare_model", None)
+    monkeypatch.setattr(settings, "cloudflare_account_id", None)
+    monkeypatch.setattr(settings, "default_reasoning_provider", None)
 
     async def scenario(client: httpx.AsyncClient, _: sessionmaker) -> None:
         owner = await _register(client, "assistant-no-model@example.com", "No Model")
+        workspace_id = owner["workspaces"][0]["id"]
+        memory = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/assistant/memories",
+            json={"content": "The team planning meeting is held every Monday."},
+        )
+        assert memory.status_code == 201, memory.text
+        response = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/assistant/chat",
+            json={"prompt": "What day is the team planning meeting held?"},
+        )
+        assert response.status_code == 503
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_workspace_assistant_returns_missing_evidence_without_model(monkeypatch) -> None:
+    for provider in ("openai", "anthropic", "gemini", "groq", "xai"):
+        monkeypatch.setattr(settings, f"{provider}_api_key", None)
+        monkeypatch.setattr(settings, f"{provider}_model", None)
+    monkeypatch.setattr(settings, "cloudflare_api_token", None)
+    monkeypatch.setattr(settings, "cloudflare_model", None)
+    monkeypatch.setattr(settings, "cloudflare_account_id", None)
+    monkeypatch.setattr(settings, "default_reasoning_provider", None)
+
+    async def scenario(client: httpx.AsyncClient, _: sessionmaker) -> None:
+        owner = await _register(client, "assistant-no-evidence@example.com", "No Evidence")
         workspace_id = owner["workspaces"][0]["id"]
         response = await client.post(
             f"/api/v1/workspaces/{workspace_id}/assistant/chat",
             json={"prompt": "Summarize the current workspace."},
         )
-        assert response.status_code == 503
+        assert response.status_code == 201, response.text
+        answer = response.json()
+        assert answer["provider"] is None
+        assert answer["citations"] == []
+        assert "could not find workspace evidence" in answer["content"].lower()
 
     asyncio.run(_exercise_api(scenario))
 

@@ -130,18 +130,18 @@ def _require_workspace(
     return role
 
 
-async def _revoke_descope_token_if_unreferenced(
-    db: Session, integration: Integration
-) -> None:
+async def _revoke_descope_token_if_unreferenced(db: Session, integration: Integration) -> None:
     connection_user_id = integration.connected_by_user_id
     if not connection_user_id:
         return
     other_link = db.scalar(
-        select(Integration.id).where(
+        select(Integration.id)
+        .where(
             Integration.provider == integration.provider,
             Integration.connected_by_user_id == connection_user_id,
             Integration.id != integration.id,
-        ).limit(1)
+        )
+        .limit(1)
     )
     if other_link is not None:
         return
@@ -308,10 +308,15 @@ async def complete_descope_outbound_connection(
     if not settings.descope_auth_configured or not settings.descope_outbound_configured:
         raise HTTPException(
             status_code=503,
-            detail="Configure the Descope project ID and management key before connecting providers.",
+            detail=(
+                "Configure the Descope project ID and management key before connecting providers."
+            ),
         )
     if not user.descope_user_id:
-        raise HTTPException(status_code=409, detail="Sign in again with Descope to connect this provider")
+        raise HTTPException(
+            status_code=409,
+            detail="Sign in again with Descope to connect this provider",
+        )
 
     provider_config = PROVIDERS[provider]
     app_id = settings.descope_outbound_app_id(provider)
@@ -453,7 +458,10 @@ def start_slack_oauth(
 ) -> dict[str, str]:
     _require_workspace(db, workspace_id, user.id, write=True)
     if settings.descope_auth_configured:
-        raise HTTPException(status_code=409, detail="Connect Slack through its Descope Outbound App.")
+        raise HTTPException(
+            status_code=409,
+            detail="Connect Slack through its Descope Outbound App.",
+        )
     if not settings.slack_oauth_configured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

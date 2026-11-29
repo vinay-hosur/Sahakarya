@@ -185,24 +185,36 @@ def test_github_repository_question_retrieves_readme_tree_and_source(monkeypatch
 
     async def run():
         return await context_retrieval.retrieve_from_integration(
-            integration, "test-token", "What does the Sahakarya repository do?"
+            integration,
+            "test-token",
+            "What does the Sahakarya repository do?",
+            include_source_code=True,
         )
 
     results = asyncio.run(run())
     by_type = {item.metadata.get("content_type"): item for item in results}
     assert "metadata" in by_type
     assert by_type["readme"].content_text == readme
-    assert by_type["tree"].content_text.splitlines() == [
-        "README.md",
-        "package.json",
-        "backend/app/main.py",
-    ]
+    assert "Files in repository tree: 3" in by_type["structure"].content_text
+    assert "backend" in by_type["structure"].content_text
+    assert "package.json" in by_type["structure"].content_text
     assert any(item.title.endswith("package.json") for item in results)
     assert any(item.title.endswith("backend/app/main.py") for item in results)
     assert all(
         item.source_url and item.source_url.startswith("https://github.com/") for item in results
     )
     assert "https://api.github.com/repos/limitless/sahakarya/readme" in calls
+
+    async def retrieve_without_source_opt_in():
+        return await context_retrieval.retrieve_from_integration(
+            integration, "test-token", "What does the Sahakarya repository do?"
+        )
+
+    default_results = asyncio.run(retrieve_without_source_opt_in())
+    assert any(item.metadata.get("content_type") == "structure" for item in default_results)
+    assert not any(
+        item.metadata.get("content_type") in {"readme", "source_file"} for item in default_results
+    )
 
 
 def test_public_github_repository_uses_anonymous_reads_when_saved_token_is_restricted(
@@ -275,6 +287,7 @@ def test_public_github_repository_uses_anonymous_reads_when_saved_token_is_restr
         context_retrieval.retrieve_github_repository_context(
             "restricted-token",
             "Read the README for vinay-hosur/Sahakarya and summarize its purpose.",
+            include_source_code=True,
         )
     )
 

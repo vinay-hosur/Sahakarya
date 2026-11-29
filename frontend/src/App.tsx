@@ -10,11 +10,8 @@ import ChatPanel from './ChatPanel'
 import AssistantPanel from './AssistantPanel'
 import TelegramIntegrationPanel from './TelegramIntegration'
 import WorkspaceOverview from './WorkspaceOverview'
-import {
-  DescopeSignIn,
-  githubOutboundAppId,
-  slackOutboundAppId,
-} from './DescopeRuntime'
+import { DescopeSignIn } from './DescopeRuntime'
+import { githubOutboundAppId, slackOutboundAppId } from './descopeConfig'
 import { apiBaseUrl } from './api'
 import './App.css'
 

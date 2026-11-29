@@ -644,9 +644,7 @@ def _repository_file_candidates(paths: list[str], prompt: str) -> list[str]:
 def _repository_structure_summary(paths: list[str]) -> str:
     directories = Counter(path.split("/", 1)[0] for path in paths if "/" in path)
     extensions = Counter(
-        path.rsplit(".", 1)[-1].casefold()
-        if "." in path.rsplit("/", 1)[-1]
-        else "(no extension)"
+        path.rsplit(".", 1)[-1].casefold() if "." in path.rsplit("/", 1)[-1] else "(no extension)"
         for path in paths
     )
     manifest_names = {
@@ -660,23 +658,16 @@ def _repository_structure_summary(paths: list[str]) -> str:
         "requirements.txt",
         "tsconfig.json",
     }
-    manifests = [
-        path
-        for path in paths
-        if path.rsplit("/", 1)[-1].casefold() in manifest_names
-    ][:12]
+    manifests = [path for path in paths if path.rsplit("/", 1)[-1].casefold() in manifest_names][
+        :12
+    ]
     lines = [
         f"Files in repository tree: {len(paths)}",
         "Largest top-level folders: "
-        + (
-            ", ".join(f"{name} ({count})" for name, count in directories.most_common(10))
-            or "none"
-        ),
+        + (", ".join(f"{name} ({count})" for name, count in directories.most_common(10)) or "none"),
         "Most common file extensions: "
         + ", ".join(
-            f".{extension} ({count})"
-            if extension != "(no extension)"
-            else f"{extension} ({count})"
+            f".{extension} ({count})" if extension != "(no extension)" else f"{extension} ({count})"
             for extension, count in extensions.most_common(8)
         ),
         "Project/configuration files: " + (", ".join(manifests) or "none found"),
@@ -873,7 +864,11 @@ async def retrieve_github_repository_context(
                 content_text=tree_content[:6_000],
                 author=None,
                 occurred_at=None,
-                metadata={"provider": "github", "repository": full_name, "content_type": "structure"},
+                metadata={
+                    "provider": "github",
+                    "repository": full_name,
+                    "content_type": "structure",
+                },
             )
         )
     unavailable_content = []
