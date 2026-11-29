@@ -1,192 +1,281 @@
 # SAHAKARYA developer handoff
 
-**Snapshot date:** 2026-11-29
-**Repository:** [vinay-hosur/Sahakarya](https://github.com/vinay-hosur/Sahakarya) (public)
-**Team:** LIMITLESS — Vinay Hosur (lead), Shashank Yende
-**Product:** SAHAKARYA — “Connecting Context. Enabling Action.”
+**Prepared:** 29 November 2026
 
-This document is the continuation brief for a developer or Codex session that has no prior conversation context. It describes the product specification, current code, completed work, validation evidence, deployment state, and remaining work. Exposed Descope and Google API keys were rotated on 2026-11-29; never reuse values from older screenshots.
+**Repository:** [vinay-hosur/Sahakarya](https://github.com/vinay-hosur/Sahakarya)
 
-## 1. Read these first
+**Restoration branch:** `codex/restore-limitless-app`, based on GitHub `main` (`fe527b6`); record the restoration commit SHA after it is pushed.
 
-1. [The full SRS and implementation blueprint](LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx) is the original detailed product specification. It records the 2026 wHACKiest track, functional and non-functional requirements, use cases, architecture, security, testing, and proposed implementation phases.
-2. [README.md](README.md) has local setup and the native product walkthrough.
-3. [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md) explain the code boundaries and implementation decisions.
-4. [API_DOCUMENTATION.md](API_DOCUMENTATION.md) lists the API contract.
-5. [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) documents GitHub, Slack, Telegram, and optional services.
-6. [DEPLOYMENT.md](DEPLOYMENT.md) is the current free Render demo deployment guide.
-7. [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) and [TASK_TRACKER.md](TASK_TRACKER.md) contain planned work and implementation status.
-8. [IMPLEMENTATION_AUDIT.md](IMPLEMENTATION_AUDIT.md) and [TEST_REPORT.md](TEST_REPORT.md) are historical snapshots. The latest test report covers revision a2d46c6, not the later Descope, privacy, and deployment commits; do not assume it validates current HEAD.
+**Purpose:** Give a new developer enough product, architecture, implementation, verification, and deployment context to continue work in a separate Codex session.
 
-The repository also contains the original 8-slide track deck, LIMITLESS_Track1.pptx, and the supplied presentation video, SAHAKARYA_LIMITLESS_wHACKiest26.mp4. The video is stored through Git LFS.
+> Start by reading this file, [`README.md`](README.md), [`LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx`](LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`TASK_TRACKER.md`](TASK_TRACKER.md), and [`TEST_REPORT.md`](TEST_REPORT.md). This handoff summarizes them; the SRS and code remain the source of truth. The task tracker and test report were written before the current revision and are historical where noted below.
 
-## 2. Product purpose and MVP
+## 1. Product in one page
 
-SAHAKARYA is a team collaboration workspace for projects, tasks, knowledge documents, decisions, and shared activity. Its differentiator is a permission-aware context layer that retrieves relevant information from native workspace data and connected tools, helps people understand that context, and turns approved insight into an action.
+SAHAKARYA is a shared collaboration workspace for a small software team. It keeps projects, tasks, knowledge, decisions, chat, and team activity together, then adds permission-aware context retrieval and AI assistance. MCP integrations can bring in external tool context. For consequential external writes, the app must show a proposal and require a person to approve it.
 
-The intended workflow is:
+The intended product path is:
 
-1. A signed-in user selects a workspace/project and authorizes a supported source.
-2. The backend retrieves bounded, permission-filtered, source-labelled context.
-3. AI answers from that evidence and reports citations, uncertainty, unknowns, or conflicts.
-4. For an action, SAHAKARYA builds a typed proposal and shows the exact target and payload.
-5. A person edits and explicitly approves the proposal.
-6. Deterministic backend code checks authorization and executes the allowlisted operation.
-7. The result, actor, evidence, and status are recorded for audit and shown to the user.
+1. A teammate signs in and selects a workspace/project.
+2. They connect a supported provider or use native workspace records.
+3. They explicitly ask a question or gather context. The backend checks membership and provider access, retrieves bounded evidence, and keeps source IDs/URLs.
+4. If requested and configured, a selected AI provider drafts an answer grounded in that evidence. The UI separates evidence, interpretation, recommendation, unknowns, and conflicts and displays citations.
+5. For supported work, the app can draft an editable, typed task or external action. The model cannot execute the action.
+6. A user reviews and approves the exact external payload. The backend validates authorization and the payload, executes an allowlisted provider operation, reconciles uncertain outcomes, and records the result.
 
-The SRS calls for a focused cross-tool vertical slice, not an autonomous agent. External systems remain the source of truth. The product must not silently perform externally visible or destructive actions. Workspace/project isolation, least privilege, bounded retrieval, human approval, idempotency, and honest failure states are core requirements.
+The original hackathon MVP is narrower than the full product direction: demonstrate a reliable vertical slice from discussion/context → retrieved evidence → grounded reasoning → proposed task/action → human approval → one confirmed write. The SRS calls for two connected sources if feasible, but explicitly says not to claim support before an end-to-end test. A clearly labelled demo dataset was recommended as a fallback; there is no shipped auto-seeded demo workspace today.
 
-### SRS traceability snapshot
+## 2. Specification and reference links
 
-The complete requirements and acceptance criteria remain in the SRS. Current status:
+- Team source repository: [https://github.com/vinay-hosur/Sahakarya](https://github.com/vinay-hosur/Sahakarya)
+- User-provided MCP reference: [MCPHackathon feature overview](https://github.com/SiddharthaChakrabarty/MCPHackathon#features)
+- Main product/engineering specification: [`LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx`](LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx)
+- Original pitch: [`LIMITLESS_Track1.pptx`](LIMITLESS_Track1.pptx)
+- Submitted video: [`SAHAKARYA_LIMITLESS_wHACKiest26.mp4`](SAHAKARYA_LIMITLESS_wHACKiest26.mp4). Its interaction details have not been validated as a reliable specification.
+- Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- Product status: [`IMPLEMENTATION_AUDIT.md`](IMPLEMENTATION_AUDIT.md), [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md), [`PRODUCT_ROADMAP.md`](PRODUCT_ROADMAP.md), [`TASK_TRACKER.md`](TASK_TRACKER.md)
+- API endpoints: [`API_DOCUMENTATION.md`](API_DOCUMENTATION.md); a running API also exposes `/docs`.
+- Integration setup: [`INTEGRATION_GUIDE.md`](INTEGRATION_GUIDE.md)
+- Free deployment: [`DEPLOYMENT.md`](DEPLOYMENT.md)
 
-| SRS area / IDs | Status in current code |
+### SRS non-negotiables
+
+- Keep a modular monolith: React/Vite frontend, FastAPI backend, PostgreSQL persistence.
+- MCP/provider-specific code stays behind backend connector logic; the browser never receives provider secrets.
+- Check workspace authorization on every protected read and write.
+- Treat retrieved messages, documents, issues, and other external text as untrusted data, never as system instructions.
+- AI may return a typed proposal; only server-side policy decides authorization and whether/how to execute it.
+- External writes require explicit human approval bound to the exact canonical payload; changing the payload invalidates approval.
+- Use idempotency/reconciliation. An ambiguous timeout is not success and must not cause a blind duplicate write.
+- Preserve provenance for every evidence item and show the source to the user.
+- Keep mocks/demo records visibly distinct from live provider results.
+- Do not invent a successful provider result, connector capability, source, or URL.
+
+### SRS requirement coverage summary
+
+The original blueprint’s P0 requirements cover identity/workspaces, connector setup and secret protection, tested MCP discovery, retrieval and attribution, bounded context, grounded answers/citations, typed proposals, preview/approval, execution, duplicate protection, auditability, honest failures, and a demo fallback. P1 covers connector lifecycle, project scoping, history, and usage limits. The nonfunctional requirements include authorization, TLS/secrets, minimal disclosure to AI, audit logs, typed/modular code, bounded calls, usable evidence/approval UI, correlation IDs, database integrity, and accessibility.
+
+| SRS area | Current status |
 | --- | --- |
-| FR-001–003: workspace creation, membership, authentication | Native workspaces and membership exist. Descope sign-in is integrated with the existing backend session and workspace checks. The deployed login UI loaded, but the complete live sign-in path still needs a smoke test. |
-| FR-004–006: connect, protect credentials, test connection | GitHub and Slack connection paths and MCP initialization/tool discovery exist. Descope Outbound Apps are wired in code/config. Live account authorization and deployed management-key configuration remain unverified. |
-| FR-007–012: retrieve, attribute, filter, compact, answer, cite | Native retrieval and GitHub context are supported with source references and workspace scoping. The assistant returns evidence assessments and citations. Slack is not yet unified into the assistant retrieval path. |
-| FR-013–018: typed proposal, preview, approval, execution, duplicate prevention, feedback | Cited task proposals and explicit native task creation exist. GitHub issue writes use an approval/hash/idempotency flow. The external write path is verified against a local MCP test server, not a real GitHub account. |
-| FR-019–020: audit and honest errors | Audit/activity records, request IDs, structured logs, provider timeouts, sanitized provider errors, and explicit action states exist. Complete execution-history UI and production monitoring remain open. |
-| FR-021–026: demo, connector management, project scoping, history, usage limits, extensibility | Native workflows work without external credentials, but no seeded demo workspace is shipped. Shared chat persists; connector disconnect/reconnect and project scoping exist. Retrieval/token bounds and reported token usage exist, but no configurable per-user quota or general provider-neutral connector lifecycle exists. |
+| Authentication, workspaces, projects, team roles | Implemented for workspace-level owner/admin/member/viewer policy. Project membership is not separately scoped. |
+| Native collaboration | Projects, tasks, knowledge, decisions, activity, persistent workspace chat, mentions, and notifications implemented. |
+| MCP connection and provenance | GitHub and Slack handshake/tool discovery and source-linked context paths exist. A green “Verified” means handshake + capability discovery, not that every provider permission/read/write works. |
+| Grounded AI and citations | Implemented for configured adapters and bounded saved/retrieved workspace evidence. If evidence is absent the intended behavior is to state that limitation. Successful live model responses depend on provider quota. |
+| Action proposal and approval | Native task drafts are editable and require explicit creation. GitHub issue writes have a separate reviewed flow, exact payload hash and reconciliation logic. Full permission/payload review and live write verification remain. |
+| Demo data | No auto-seeded workspace. Create clearly labelled demo records manually before a review. |
+| Operational targets/accessibility | Not comprehensively measured/audited; see gaps below. |
 
-SRS non-functional priorities are met to differing degrees. Role checks, secret isolation, audit records, typed schemas, bounded provider context, health/readiness, and request IDs are implemented. Performance targets, accessibility review, distributed throttling, production backups, and operational alerting still need measured verification.
+## 3. What is implemented
 
-## 3. What has been implemented
+### Core native application
 
-### Native collaboration
+- React, Vite, TypeScript single-page application with workspace/project navigation.
+- FastAPI API, SQLAlchemy entities, PostgreSQL database, Alembic migrations, health and readiness endpoints, request IDs/logging.
+- Registration/sign-in, Argon2 password hashes, opaque HTTP-only sessions with only a hash stored in the database, cookie/origin protections, logout.
+- Workspace creation and membership. Roles: owner, admin, member, viewer. Viewers can read but cannot write collaboration records. Admin/member management is restricted; owner protections are enforced.
+- Secure one-time workspace invitations: token hashes stored in DB, 7-day expiry, email matching on acceptance, list/resend/revoke/accept flows. Without Resend, the owner copies and shares the invite link.
+- Projects with workspace-scoped CRUD and project overview derived from actual tasks/decisions.
+- Tasks with status, priority, due date, labels, workspace-member assignee, same-project dependencies, history, comments, delete protection when depended on, audit events, mentions, and notifications.
+- Knowledge Hub with native notes and PDF/DOCX/Markdown/TXT import, text extraction, project/category/tags, versions, comments, downloads, and lexical search. PostgreSQL fallback supports up to 5 MiB; configured R2 supports up to 50 MiB. OCR and resumable uploads are absent.
+- Decision records with reasoning, alternatives, status, owner/date, linked document/task/URL evidence, and history.
+- Activity timeline filtered to data the member may read.
+- Persistent workspace channels/messages, authenticated WebSocket updates, polling fallback, and @email teammate mentions. Real-time fan-out is in-process; multi-instance pub/sub is not implemented.
+- Notification feed for task assignment/comments/mentions and chat activity as implemented by the current notification rules.
 
-- Authenticated workspaces and private workspace ownership.
-- Workspace roles: owner, admin, member, and viewer. Viewers can read; writes and member administration are role-checked. Owners control invitations and elevated roles.
-- Projects and tasks with status, priority, due dates, assignees, labels, dependencies, immutable history, comments, and activity records.
-- Project overview metrics for task state, due dates, blockers, priority, and recent decisions.
-- Knowledge Hub for versioned documents, comments, tags/categories, project association, PDF/DOCX/Markdown/TXT import, downloads, and lexical chunk search.
-- Decision records with rationale, alternatives, status, evidence links, and history.
-- Workspace chat, mentions, notifications, and an activity timeline. Chat uses authenticated WebSockets with polling fallback; live fan-out is single-process.
-- Secure invitation links with hashed single-use tokens and expiry. Resend email is optional; without it, the owner shares the link manually.
+### AI, memory, retrieval, and actions
 
-### AI, context, and actions
+- Shared persistent AI conversation per workspace, optional project scope, and reusable workspace/project memory.
+- Assistant context can use native projects, tasks, documents, decisions, saved memory, Telegram messages, and *previously retrieved* MCP context. Replies include citations and a structured evidence breakdown.
+- Starter actions: onboarding brief, summarize open work, and draft project update.
+- Editable, cited AI task drafts; creating selected tasks is a separate explicit native action. Assistant chat does not execute tools or mutate the project on its own.
+- Native knowledge search is lexical. “Ask AI from excerpts” explicitly sends up to eight matched passages to the configured provider; ordinary document search stays local.
+- Optional server-side reasoning adapters: OpenAI Responses, Anthropic Messages, Google Gemini, Groq Responses, xAI Responses, and Cloudflare Workers AI. Adapters are mock/contract tested; the active account/model must have quota for a real answer. Gemini is the intended free default where configured; Cloudflare’s free allocation is quota-limited. Do not describe any provider as unlimited.
+- GitHub issue creation uses an explicit reviewed action flow. It permits the discovered `create_issue` tool, binds approval to a canonical payload hash, adds an idempotency reference, searches/reconciles before retry, and only reports success after a confirmed result. Its automated end-to-end tests use a local MCP test server.
+- Evidence passed to a model is bounded (currently about 100,000 characters, roughly 25,000 English tokens depending on content). A model’s advertised context window is not the same as the application’s retrieval budget.
 
-- Persistent shared assistant conversation, workspace/project memory, project selection, and guided starters for onboarding, open work, and project updates.
-- Grounded reasoning adapters for OpenAI, Anthropic, Gemini, Groq, xAI, and Cloudflare Workers AI. Provider secrets stay on the backend.
-- Structured assessment separates sourced facts, interpretations, recommendations, unknowns, and conflicts. Citations are validated against retrieved records. If lexical retrieval has no relevant native evidence, the assistant can ask a follow-up without calling the model.
-- Task suggestions are schema-constrained, cited, editable, bounded, and never create records without an explicit user action.
-- GitHub issue creation is a separate reviewed action. Approval is bound to the exact payload hash; the executor uses a unique action reference and reconciliation before retrying an uncertain write.
-- GitHub repository count/list and repository understanding are implemented. Slack has a registered-app OAuth path and MCP discovery. Telegram bot/webhook, group association, and message retrieval are implemented.
-- The MCP “Verified” state means initialization and tool discovery succeeded. It does not prove every provider operation or write will succeed.
+### Integrations — distinguish how each one works
 
-### Privacy and token-cost work
+- **GitHub MCP:** fixed endpoint `https://api.githubcopilot.com/mcp/`, Streamable HTTP, handshake and tool discovery. For public repository understanding, the backend also has a GitHub REST path for metadata, README, tree, and selected source/config files; the latest fix added anonymous public reads so a narrow/restricted PAT does not block public repository retrieval. Private repo reads need appropriate fine-grained metadata/content permissions. Issue/PR search and the reviewed issue write have their own permissions.
+- **Slack MCP:** fixed Slack MCP endpoint with registered-app OAuth, hashed one-use state, role checks, encrypted token-at-rest, tool discovery, reconnect/disconnect/revocation. Automated OAuth path is mocked. Live use requires a Slack app, allowed user scopes, client ID/secret, correct HTTPS callback, and a live workspace. Do not paste a Slack client secret into chat.
+- **Telegram:** this is an official Telegram Bot API webhook integration, **not MCP**. The bot discovers a group only after an eligible new message arrives; a workspace member explicitly enables and associates the group. Telegram Bot API does not provide old group history to this bot. Privacy mode/group permissions affect which new messages are delivered.
+- **GitHub context search vs AI Assistant:** first use **Integrations → Ask across connected sources / Gather context** to retrieve and save source-linked records. The **AI Assistant** grounds itself in native records and previously retrieved GitHub context; it is not itself a live arbitrary GitHub repository browser. This distinction explains why typing “read the README for vinay-hosur/Sahakarya” into Assistant can say README evidence is missing until repository evidence is gathered first.
 
-- The assistant does not receive GitHub source files or README excerpts by default. Default repository insight uses metadata and compact structure information.
-- In the Integrations workbench, a per-request consent checkbox is required before README text, code-search results, and up to three selected source/config excerpts can be sent to the chosen provider. Viewers cannot opt into source disclosure.
-- Opted-in source excerpts are not retained in saved workspace evidence or fed into the shared assistant. A migration redacts previously cached GitHub source text and removes its derived embeddings; saved assistant responses that cited source text were also redacted.
-- Retrieval is capped at six evidence records, 1,800 characters per record, and 12,000 evidence characters total. At most two recent conversation messages of 400 characters each are sent. Generated answers are capped at 900 tokens and task proposals at 1,000 tokens. These are application bounds, not exact billing-token guarantees.
-- Provider-reported usage is persisted/displayed when available. Missing evidence, citation mismatches, timeouts, and provider quota errors are surfaced rather than presented as successful answers.
+## 4. Recent user-reported issue and shipped fixes
 
-Stakeholder feedback on privacy, hallucinations, and excessive token use is addressed in the implementation design, but still needs live-provider evaluation and user testing. Opt-in source excerpts are sent to the selected model provider for that request; keep this trade-off explicit in the UI.
+The review flow showed “Workspace not found”/no evidence while trying to ask about `vinay-hosur/Sahakarya`; the Assistant said no README was present. The product workflow should be:
 
-## 4. Architecture and repository map
+1. In **Integrations**, connect/verify GitHub with a suitably scoped token when needed.
+2. In **Ask across connected sources**, request the public repo/README and click **Gather context**. Confirm results have source links.
+3. Open **Ask your workspace**, choose the relevant workspace/project and configured AI model, then ask it to summarize the *retrieved* repository context and cite the source.
 
-The application is a modular monolith:
+Recent code changes on the current branch include:
 
-- frontend/: React, Vite, TypeScript. App navigation, workspace panels, Descope sign-in runtime, collaboration, and AI UI.
-- backend/: FastAPI, SQLAlchemy, Pydantic, PostgreSQL, Alembic, MCP client, auth, retrieval, reasoning, files, notifications, actions, and integrations.
-- backend/app/api/v1/: versioned API routes for auth, workspaces, members, projects, tasks, documents, decisions, activity, chat, assistant, integrations, Telegram, notifications, and actions.
-- backend/app/core/: environment configuration, Descope validation/management, request context, and encrypted connector credential handling.
-- backend/alembic/versions/: ordered schema migrations. The API container applies migrations before Uvicorn starts.
-- render.yaml: current Render Blueprint for API, static site, and database.
-- docker-compose.yml: local PostgreSQL/API/frontend full stack.
-- LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx: full specification; presentation assets are checked in alongside it.
+The restoration includes the earlier local implementations of invitation/chat and public GitHub repository retrieval, while retaining the Descope auth and outbound-connection support added on GitHub `main`. Older branch commits included fixes for invitation/chat and GitHub context handling; verify those flows with the current configuration rather than relying on historical commit notes.
 
-Persistence is PostgreSQL. Uploaded file bytes use R2 when configured; otherwise the legacy PostgreSQL path supports small files up to 5 MiB. R2 supports files up to 50 MiB, but uploads are single-request and not resumable. Semantic/vector search is not implemented; current document retrieval is lexical.
+These improve the observed failure path, but they do not guarantee every GitHub query will return evidence: verify the deployed revision, workspace membership, integration state, repository visibility/permissions, query, source result, and AI quota independently.
 
-## 5. Local development
+## 5. Current architecture and code map
 
-Requirements: Node 20.19+ or 22.12+, Python 3.12+, uv, and Docker Desktop with its Engine running.
+```text
+Browser (React/Vite/TypeScript)
+   │ same-origin REST + cookie; WebSocket for chat
+   ▼
+Cloudflare Pages Functions proxy (deployment) / Nginx (Docker demo)
+   ▼
+FastAPI modular monolith
+   ├─ authentication + workspace/role authorization
+   ├─ native project/task/document/decision/chat services
+   ├─ integration and context retrieval (MCP/API)
+   ├─ grounded reasoning adapters
+   └─ typed reviewed-action executor
+   ▼
+PostgreSQL (local PostgreSQL 17 / Neon deployed)
+```
 
-For a fresh clone, copy .env.example to .env only if .env does not already exist. Never overwrite a working local .env or commit it.
+Secrets and MCP/provider calls stay on the server. PostgreSQL is the persistence source of truth; Alembic migrations are forward-only and authoritative.
 
-- Local database: from the repository root, run **docker compose up -d db**.
-- Backend setup: from backend, run **uv sync**, then **uv run alembic upgrade head**.
-- Backend server: from backend, run **uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000**.
-- Frontend setup: from frontend, run **npm ci**, then **npm run dev**. Open http://localhost:5173.
-- Full Docker stack: from the repository root, run **docker compose up --build -d**. Open http://localhost:8080.
-- Health: /health/live is liveness; /health/ready checks database readiness.
-- API docs: /docs on the API host.
+| Location | Responsibility |
+| --- | --- |
+| `backend/app/main.py` | FastAPI setup, routers/middleware/health. |
+| `backend/app/api/v1/` | `auth`, `workspaces`, `members`, `projects`, `tasks`, `documents`, `decisions`, `activity`, `notifications`, `chat`, `integrations`, `telegram`, `requests`, `assistant`, `intelligence`, `actions`, `meta`. |
+| `backend/app/core/` | Settings, security/encryption, request context and shared app configuration. |
+| `backend/app/db/` | SQLAlchemy database/session base. |
+| `backend/app/models/entities.py` | ORM models for users/sessions/workspaces, native records, integrations, chat, context, proposals/executions, memories and audit events. |
+| `backend/app/services/context_retrieval.py` | MCP tool discovery/read filtering, normalization, bounded source retrieval/provenance. |
+| `backend/app/services/reasoning.py` | AI provider calls, bounded context, structured output and citation validation. |
+| `backend/app/services/file_storage.py` | PostgreSQL fallback and optional S3-compatible/R2 file storage. |
+| `backend/app/services/notifications.py` | Notification rules/delivery records. |
+| `backend/tests/` | API/service tests with DB fixtures, mocked providers, and local MCP server tests. |
+| `frontend/src/App.tsx` | Hash-routed SPA shell/workspace selector. |
+| `frontend/src/api.ts` | Browser API client. |
+| `frontend/src/` | `WorkspaceOverview`, `ProjectOverview`, `ProjectTasks`, `KnowledgeHub`, `DecisionBoard`, `ActivityTimeline`, `WorkspaceMembers`, `ChatPanel`, `AssistantPanel`, `WorkspaceSearch`, `TelegramIntegration`, styles and app entry. |
+| `frontend/functions/` | Cloudflare Pages Functions proxy for `/api/*` and `/health/*`. |
+| `backend/alembic/` | Forward-only schema migrations. |
+| `render.yaml`, `docker-compose.yml` | Free-host blueprint and local container stack. |
 
-The root .env is ignored by Git. A fresh developer must use their own secrets; the original developer machine's local .env is not included in the repository.
+**Important architecture limitation:** there is not yet a standalone provider-neutral `connectors/` package. GitHub/Slack lifecycle is concentrated in `api/v1/integrations.py`; retrieval/action modules call MCP logic directly. Keep the current behavior stable while extracting a common connector lifecycle in a future phase.
 
-## 6. Current deployment and database state
+## 6. Planned work and priority order
 
-- Public app: https://sahakarya-web.onrender.com
-- API: https://sahakarya-api-ewnx.onrender.com
-- API readiness: https://sahakarya-api-ewnx.onrender.com/health/ready
-- The Render Free database was provisioned and the application reached ready after its Alembic startup migration. This completes demo database setup, not a durable production database plan.
-- Render Free Postgres is 1 GB and expires 30 days after creation, then has a 14-day recovery window. Export important data and migrate to a durable service before expiry.
-- Render Free web services sleep after 15 minutes idle and have cold starts. No paid plan was selected.
-- Cloudflare Pages was not provisioned; the static UI is served by Render.
-- The Render Blueprint now points at this owner repository, but verify the live Render dashboard attachment before a future sync. Both services use manual deployment.
-- The live login page loaded and the API readiness check returned 200. No full account sign-in or live third-party action was completed during this handoff.
+Use [`TASK_TRACKER.md`](TASK_TRACKER.md) as the detailed checklist; statuses there are dated 27 Nov 2026 and need reconciliation against code before treating them as current.
 
-### Secrets and provider setup still pending
+### P0 — make the review/demo path reliable
 
-The rotated Descope management key is in the original developer's local ignored .env only; it is not in this repository or on the new developer's machine. It has not been transferred into Render.
+1. Check latest local and deployed SHA; this branch restores the local Limitless feature set on top of GitHub `main`. Confirm Pages and Render have built the pushed restoration SHA and migrations finished.
+2. With the actual review workspace, confirm registration/sign-in, invite acceptance, two-person chat persistence, member visibility, native task, and notifications.
+3. Connect the real Telegram bot/group and test only a newly sent message after explicit group enable/association.
+4. Gather GitHub evidence from the public `vinay-hosur/Sahakarya` repository using Integrations, inspect the cited source URL, then ask the Assistant about it.
+5. Confirm at least one configured model returns a real response. If quota fails, show the evidence retrieval as a separate functioning step and report model quota failure honestly.
+6. Rehearse fallback using native Knowledge/Tasks/Decisions records if an external provider is asleep/unavailable.
 
-Before relying on the deployed authentication/integration flow:
+### P1 — finish safety and external integration verification
 
-1. Set DESCOPE_MANAGEMENT_KEY in the API service's Render secret settings from the owner's password manager/local secret store; never put it in frontend variables or Git.
-2. Confirm the Descope sign-in flow, approved app domain, GitHub Outbound App redirect, and Slack Outbound App redirect.
-3. Sign in with a test user, then verify GitHub/Slack token retrieval and permission boundaries.
+- Finish P5-02: revalidate actor/workspace permissions immediately before action execution and make any edit invalidate approval/hash.
+- Run live GitHub repository read and (only in a safe test repo) explicit issue creation; save source and created issue URLs in a current report.
+- Configure and live-test Slack OAuth, approved scopes, permitted channel search, disconnect/revoke. Keep Slack results excluded if live authorization is not verified.
+- Complete project-scoped membership/authorization if projects need independent members.
+- Add execution history UI for succeeded/failed/unknown with external result and actor.
+- Add production rate limits, safe error/usage monitoring, data export/backup and a rehearsed recovery procedure.
+- Reconcile README, TASK_TRACKER, and TEST_REPORT with the current commit and actual deployed provider configuration.
 
-Before expecting AI responses, configure OPENAI_API_KEY for the current openai provider, or configure another supported provider and set the backend provider selector accordingly. No provider secret is included in render.yaml.
+### P2 — complete the broader platform direction
 
-The displayed Google API keys were rotated in Google Cloud/AI Studio and the exposed versions were invalidated. Replacement keys remain in the provider consoles and are not configured in this application; the app has no GOOGLE_API_KEY, YOUTUBE_API_KEY, or CUSTOM_SEARCH_API_KEY environment variables. The Mongo connection string in the screenshot was excluded because it does not match this PostgreSQL app. No credential values belong in this handoff.
+- Define one provider-neutral source/context contract for native, GitHub, Slack, Telegram.
+- Add versioned embedding interface and evaluate pgvector support; implement permission-filtered hybrid lexical/semantic retrieval and retrieval-quality tests before claiming semantic search.
+- Extract a provider-neutral MCP connector lifecycle (connect, discover, health, disconnect, retry, timeouts, schemas, errors).
+- Search native + GitHub + Slack in one request only after permission filtering is correct and demonstrated.
+- Build safe declarative workflows: triggers/conditions/typed actions, approval policy, idempotent execution/retry, audit and execution history. No arbitrary code or generic HTTP execution.
+- Consider document deletion/version restore, decision comments, workspace ownership transfer only with an explicit policy; resumable uploads, OCR, and multi-instance chat pub/sub are separate infrastructure/product work.
 
-## 7. Recent implementation history
+## 7. Verification status and limits
 
-The deployment/auth/privacy work on the current branch includes these commits:
+For this restoration, local verification completed on 29 November 2026: **75 backend tests passed**, Ruff passed, frontend lint passed, and frontend production build passed. A local smoke check also confirmed registration, authenticated session, and workspace listing against SQLite. Tests use mocks/local MCP servers for provider-sensitive paths; the smoke check does not verify live integrations.
 
-- 7724f2a — integrate Descope authentication and prepare deployment.
-- 8f8048b — configure Render for Descope production auth.
-- 852f8a1 — improve AI privacy, grounding, and token bounds.
-- 8bf36da — prepare production Render Blueprint.
-- d329d4f — use free Render plans for demo deployment.
-- 2e4704f — fix the secret JWT type import in the auth route.
-- ffb37b8 — use the assigned Render API hostname.
+The prior deployment report records these historical URLs:
 
-This handoff commit aligns the Render manifest and deployment documentation with vinay-hosur/Sahakarya. Use **git log --oneline --decorate** after cloning to inspect the exact remote history. Continue from main or use a short-lived topic branch and a PR if the team wants review before merging.
+- Web UI: [https://sahakarya.pages.dev](https://sahakarya.pages.dev)
+- API: [https://sahakarya-api-ewnx.onrender.com](https://sahakarya-api-ewnx.onrender.com)
+- Health: `https://sahakarya-api-ewnx.onrender.com/health/ready`
 
-## 8. Remaining work, in recommended order
+The restored code has **not yet been verified as deployed**. Verify the Pages build revision and `/health/ready` before claiming this restoration is live. Render Free may sleep and wake slowly. Neon/Cloudflare/model quotas are independent. Deployment host URLs may change; use the signed-in provider dashboards if a URL no longer works.
 
-### A. Make the hosted path usable
+Live GitHub, Slack OAuth, Telegram bot delivery, R2, Resend email, and successful current model synthesis require real account configuration and have not all been demonstrated end-to-end. A GitHub MCP “Verified” badge is only handshake/tool discovery. Automated test success is not a live integration smoke test.
 
-1. Verify Render services are attached to vinay-hosur/Sahakarya and main. If not, reconnect/update the existing Blueprint carefully; do not create duplicate databases or services.
-2. Add the Descope management key and a chosen AI provider key through Render's secret settings, then deploy manually.
-3. Verify sign-in, session establishment, workspace isolation, GitHub and Slack Outbound Apps, consent behavior, and one safe read against a test workspace.
-4. Complete a live GitHub issue smoke test only in a test repository and only after reviewing the exact proposal.
-5. Export PostgreSQL and plan migration to a durable service before the free database expiry.
+## 8. Run locally
 
-### B. Validate AI privacy and reliability
+Requirements listed by the README: Node.js 20.19+ (or 22.12+), Python 3.12+, `uv`, and Docker Desktop running PostgreSQL.
 
-1. Run the current backend suite, Ruff checks, frontend lint/build, and migration check after the latest auth/privacy changes; update TEST_REPORT.md with the exact commit and scope.
-2. Create evaluation fixtures for unsupported claims, contradictory evidence, no evidence, stale facts, citation mismatch, and prompt-injection text inside retrieved sources.
-3. Measure token usage for representative small and large workspaces. Keep the current bounds and add provider/request budgets only with observable behavior and useful errors.
-4. Test that viewers cannot expose source text, raw code remains opt-in, and opted-in source text never enters persisted evidence/shared memory.
-5. Test user-level data deletion/export, workspace membership changes, and invitation lifecycle.
+Do **not** overwrite an existing private `.env`. If setting up on another machine, create a local `.env` from the example and fill only the developer's own values. Never copy secrets into source, prompts, screenshots, `VITE_` variables, or commits.
 
-### C. Product and engineering backlog
+```powershell
+# From repository root; start Docker Desktop first.
+docker compose up -d db
 
-- Add provider-neutral context/connector interfaces and, if justified, permission-filtered hybrid lexical/vector retrieval with pgvector.
-- Add configurable request/token budgets, rate limiting, provider spend visibility, and robust quota behavior.
-- Add safe workflow definitions only with allowlisted actions, permissions, approval, idempotency, and an audit trail.
-- Add multi-instance chat pub/sub before horizontal scaling.
-- Add resumable uploads and OCR if justified; consider document deletion/version restore and decision comments.
-- Add production database backups/restore drills, error monitoring, alerting, retention/deletion policy, and authentication recovery/rate-limit controls.
-- Run live GitHub, Slack, Telegram, email, and object-storage checks only when service credentials and scopes are configured.
+# Terminal 1: backend
+Set-Location backend
+uv sync
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
-## 9. Test evidence and limitations
+# Terminal 2: frontend, from repository root
+Set-Location frontend
+npm install
+npm run dev
+```
 
-TEST_REPORT.md records 72 backend tests, Ruff lint/format, frontend lint/build, and migration SQL checks on revision a2d46c6 (2026-11-27). It also records an earlier Render health check, OpenAPI response, and Cloudflare Pages smoke test. Later commits changed Descope auth, privacy, and deployment configuration; no test report for current code revision ffb37b8 was present at handoff time.
+Open `http://localhost:5173`. The API docs are `http://localhost:8000/docs`; check `/health/live` (process) and `/health/ready` (database readiness). Full containerized demo: from the root use `docker compose up --build -d`, then visit `http://localhost:8080`; logs: `docker compose logs -f api`; stop: `docker compose down` (named database volume remains).
 
-A later Render deployment on the free stack reached API readiness HTTP 200 and ran the database migration at startup. This is a runtime health check, not proof that every route, Descope sign-in, AI provider, or live MCP operation works.
+### Tests and checks
 
-Do not claim a provider integration works live based only on unit tests, mocked responses, MCP discovery, or the UI's Verified status.
+```powershell
+Set-Location backend
+uv run pytest
+uv run ruff check app tests
+uv run ruff format --check app tests
+
+Set-Location ..\frontend
+npm run lint
+npm run build
+```
+
+## 9. Deployment and environment configuration
+
+The free deployment plan is Render Free API + Neon Free PostgreSQL + Cloudflare Pages UI/proxy. Follow [`DEPLOYMENT.md`](DEPLOYMENT.md); do not assume a free tier is unlimited or suitable for an always-on production SLA.
+
+Environment **variable names only** (values belong in the provider's private environment/secret settings):
+
+- Database/app: `DATABASE_URL`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `PUBLIC_APP_URL`, `PUBLIC_API_URL`, `SESSION_COOKIE_SECURE`.
+- Encryption: `INTEGRATION_ENCRYPTION_KEY` (must stay stable while encrypted integration tokens exist).
+- AI: `OPENAI_API_KEY`, `OPENAI_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `XAI_API_KEY`, `XAI_MODEL`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL`, `DEFAULT_REASONING_PROVIDER`, provider timeouts.
+- Slack OAuth: `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_REDIRECT_URI`, `SLACK_FRONTEND_URL`, `SLACK_USER_SCOPES`.
+- Optional: R2 `FILE_STORAGE_ENDPOINT`, `FILE_STORAGE_BUCKET`, `FILE_STORAGE_ACCESS_KEY_ID`, `FILE_STORAGE_SECRET_ACCESS_KEY`; email `RESEND_API_KEY`, `INVITATION_FROM_EMAIL`.
+- Cloudflare Pages UI build/proxy: `API_BASE_URL`.
+- GitHub and Telegram credentials are submitted through SAHAKARYA Integrations and encrypted in the database; do not configure them as frontend build values.
+
+The local `.env` is present in this workspace and may contain live credentials. **Do not open it to copy values; do not send those values to the friend or to another Codex.** The checked-in `.env.example` contains development defaults and blank optional secrets. If a secret was ever posted to chat, committed, or otherwise exposed, rotate it in its provider and reconnect the integration.
+
+## 10. Practical review script
+
+1. Sign in and show workspace/project overview.
+2. Invite a second account, accept as the matching email, open a workspace channel in both sessions, send a message, refresh, and show persisted history. Create a task, assign/mention the teammate, and show the notification.
+3. Add one short Knowledge note and one Decision so the native app can be shown without external service dependency.
+4. Connect Telegram; add the bot to a test group, send a new message, enable/associate the discovered group, then search/ask for that new message. Do not expect old messages to sync.
+5. In Integrations, gather a GitHub README/repository question and verify its source URL. Then ask the Assistant to summarize that gathered context and cite it.
+6. Show the AI evidence breakdown and memory. If provider usage is exhausted, show the retrieved sources and identify inference generation as unavailable; do not present a fabricated answer.
+7. If demonstrating a GitHub write, use a disposable test repository, inspect the exact issue title/body/source citations and hash, approve manually, then verify the returned issue URL in GitHub.
+
+## 11. Instructions for the next Codex/developer
+
+Paste this as the first task after granting repository access:
+
+> Read `DEVELOPER_HANDOFF.md`, `README.md`, `LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx`, `ARCHITECTURE.md`, `TASK_TRACKER.md`, `TEST_REPORT.md`, and the code paths relevant to the requested change. First confirm current branch/SHA, working tree, deployment revision, and current test status. Preserve existing changes and the three supplied pitch/video files. Never inspect, print, commit, or request the values in `.env`; use `.env.example` for variable names and ask me to configure secrets directly in provider dashboards when needed. Update the tracker and test report with dated, evidence-backed results. Keep mocked tests and live account checks clearly separate. Follow the SRS trust rules: workspace authorization, source citations, strict typed proposals, explicit approval and payload hash for external writes, idempotent reconciliation, and honest unknown/error states. Implement the next user-requested vertical slice end-to-end, run the relevant checks, and report changed files, test commands/results, deployment status, and remaining blockers. Do not claim a feature or integration works live without a real smoke test.
+
+## 12. Working tree caution
+
+At handoff, the following supplied files were untracked in the local repository; keep and preserve them unless the owner explicitly asks otherwise:
+
+- `LIMITLESS_SAHAKARYA_SRS_Implementation_Blueprint.docx`
+- `LIMITLESS_Track1.pptx`
+- `SAHAKARYA_LIMITLESS_wHACKiest26.mp4`
+
+This handoff file is being added for continuity. Before pushing it, check `.gitignore` and `git status`; never include `.env`, generated credentials, account exports, or private invite links.

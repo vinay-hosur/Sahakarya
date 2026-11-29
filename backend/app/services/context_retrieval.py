@@ -2,7 +2,6 @@ import base64
 import hashlib
 import json
 import re
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote, urlparse
@@ -59,7 +58,7 @@ GITHUB_API_ROOT = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
 GITHUB_REPOSITORY_CONTEXT_TERMS = re.compile(
     r"\b(repo(?:sitory|sitories)?|codebase|source code|readme|folder structure|"
-    r"project architecture|repository architecture|implementation|function|class|module|code)\b",
+    r"project architecture|repository architecture)\b",
     re.IGNORECASE,
 )
 GITHUB_REPOSITORY_STOP_WORDS = {
@@ -641,51 +640,8 @@ def _repository_file_candidates(paths: list[str], prompt: str) -> list[str]:
     return [path for _, path in ranked[:3]]
 
 
-def _repository_structure_summary(paths: list[str]) -> str:
-    directories = Counter(path.split("/", 1)[0] for path in paths if "/" in path)
-    extensions = Counter(
-        path.rsplit(".", 1)[-1].casefold()
-        if "." in path.rsplit("/", 1)[-1]
-        else "(no extension)"
-        for path in paths
-    )
-    manifest_names = {
-        "cargo.toml",
-        "docker-compose.yml",
-        "dockerfile",
-        "go.mod",
-        "package.json",
-        "pom.xml",
-        "pyproject.toml",
-        "requirements.txt",
-        "tsconfig.json",
-    }
-    manifests = [
-        path
-        for path in paths
-        if path.rsplit("/", 1)[-1].casefold() in manifest_names
-    ][:12]
-    lines = [
-        f"Files in repository tree: {len(paths)}",
-        "Largest top-level folders: "
-        + (
-            ", ".join(f"{name} ({count})" for name, count in directories.most_common(10))
-            or "none"
-        ),
-        "Most common file extensions: "
-        + ", ".join(
-            f".{extension} ({count})"
-            if extension != "(no extension)"
-            else f"{extension} ({count})"
-            for extension, count in extensions.most_common(8)
-        ),
-        "Project/configuration files: " + (", ".join(manifests) or "none found"),
-    ]
-    return "\n".join(lines)
-
-
 async def retrieve_github_repository_context(
-    access_token: str, prompt: str, *, include_source_code: bool = False
+    access_token: str, prompt: str
 ) -> list[RetrievedContext]:
     if not GITHUB_REPOSITORY_CONTEXT_TERMS.search(prompt):
         return []
@@ -796,31 +752,30 @@ async def retrieve_github_repository_context(
         timeout=httpx2.Timeout(20.0, read=45.0),
         follow_redirects=False,
     ) as client:
+        readme_response = await client.get(f"{GITHUB_API_ROOT}/repos/{encoded_name}/readme")
         readme_text = ""
         readme_unavailable = False
         readme_url = f"{repo_url}/blob/{quote(str(default_branch or 'main'), safe='')}/README.md"
-        if include_source_code:
-            readme_response = await client.get(f"{GITHUB_API_ROOT}/repos/{encoded_name}/readme")
-            if readme_response.status_code < 400:
-                readme_payload = readme_response.json()
-                if isinstance(readme_payload, dict):
-                    readme_url = readme_payload.get("html_url") or readme_url
-                    readme_text = _github_file_text(readme_payload)
-                    download_url = readme_payload.get("download_url")
-                    if (
-                        not readme_text
-                        and isinstance(download_url, str)
-                        and _safe_source_url(download_url, "github")
-                    ):
-                        raw_response = await client.get(download_url)
-                        raw_response.raise_for_status()
-                        readme_text = raw_response.text
-                elif isinstance(readme_payload, str):
-                    readme_text = readme_payload
-            elif readme_response.status_code == 404:
-                readme_unavailable = True
-            else:
-                readme_response.raise_for_status()
+        if readme_response.status_code < 400:
+            readme_payload = readme_response.json()
+            if isinstance(readme_payload, dict):
+                readme_url = readme_payload.get("html_url") or readme_url
+                readme_text = _github_file_text(readme_payload)
+                download_url = readme_payload.get("download_url")
+                if (
+                    not readme_text
+                    and isinstance(download_url, str)
+                    and _safe_source_url(download_url, "github")
+                ):
+                    raw_response = await client.get(download_url)
+                    raw_response.raise_for_status()
+                    readme_text = raw_response.text
+            elif isinstance(readme_payload, str):
+                readme_text = readme_payload
+        elif readme_response.status_code == 404:
+            readme_unavailable = True
+        else:
+            readme_response.raise_for_status()
 
         tree_paths: list[str] = []
         tree_incomplete = False
@@ -860,7 +815,7 @@ async def retrieve_github_repository_context(
             )
         )
     if tree_paths:
-        tree_content = _repository_structure_summary(tree_paths)
+        tree_content = "\n".join(tree_paths[:500])
         if tree_incomplete:
             tree_content += "\nGitHub marked this file tree as truncated."
         contexts.append(
@@ -870,10 +825,10 @@ async def retrieve_github_repository_context(
                 external_id=f"github:repository:{full_name}:tree",
                 source_url=f"{repo_url}/tree/{quote(str(default_branch or 'main'), safe='')}",
                 title=f"{full_name} file and folder structure",
-                content_text=tree_content[:6_000],
+                content_text=tree_content[:20_000],
                 author=None,
                 occurred_at=None,
-                metadata={"provider": "github", "repository": full_name, "content_type": "structure"},
+                metadata={"provider": "github", "repository": full_name, "content_type": "tree"},
             )
         )
     unavailable_content = []
@@ -907,7 +862,7 @@ async def retrieve_github_repository_context(
                 },
             )
         )
-    selected_paths = _repository_file_candidates(tree_paths, prompt) if include_source_code else []
+    selected_paths = _repository_file_candidates(tree_paths, prompt)
     if selected_paths:
         async with httpx2.AsyncClient(
             headers=(
@@ -961,8 +916,6 @@ async def retrieve_from_integration(
     integration: Integration,
     access_token: str,
     prompt: str,
-    *,
-    include_source_code: bool = False,
 ) -> list[RetrievedContext]:
     endpoint = integration.config_json.get("endpoint") or PROVIDERS.get(
         integration.provider, {}
@@ -978,9 +931,7 @@ async def retrieve_from_integration(
             # MCP search remains a fallback when the account token lacks GraphQL access.
             pass
     if integration.provider == "github" and GITHUB_REPOSITORY_CONTEXT_TERMS.search(prompt):
-        repository_context = await retrieve_github_repository_context(
-            access_token, prompt, include_source_code=include_source_code
-        )
+        repository_context = await retrieve_github_repository_context(access_token, prompt)
         if repository_context:
             return repository_context
     headers = {"Authorization": f"Bearer {access_token}"}
@@ -1005,8 +956,6 @@ async def retrieve_from_integration(
             eligible = [
                 tool for tool in current_tools if _is_safe_search_tool(integration.provider, tool)
             ]
-            if integration.provider == "github" and not include_source_code:
-                eligible = [tool for tool in eligible if tool.get("name") != "search_code"]
             eligible = eligible[:MAX_SEARCH_TOOLS_PER_PROVIDER]
             results: list[RetrievedContext] = []
             total_characters = 0

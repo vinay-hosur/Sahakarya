@@ -201,9 +201,7 @@ def test_workspace_chat_websocket_delivers_teammate_messages(monkeypatch) -> Non
             assert accepted.status_code == 200, accepted.text
 
             client.cookies.set(settings.session_cookie_name, owner_session, domain="testserver")
-            websocket_url = (
-                f"/api/v1/workspaces/{workspace_id}/chat/ws?channel_id={channel_id}"
-            )
+            websocket_url = f"/api/v1/workspaces/{workspace_id}/chat/ws?channel_id={channel_id}"
             with client.websocket_connect(
                 websocket_url, headers={"origin": settings.allowed_origins[0]}
             ) as websocket:

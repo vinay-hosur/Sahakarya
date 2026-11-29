@@ -664,7 +664,9 @@ async def execute_proposal(
             Integration.status == "connected",
         )
     )
-    if integration is None or not (integration.secret_ciphertext or integration.connected_by_user_id):
+    if integration is None or not (
+        integration.secret_ciphertext or integration.connected_by_user_id
+    ):
         raise HTTPException(status_code=409, detail="Reconnect the verified GitHub MCP server")
     try:
         access_token = await integration_access_token(db, integration)

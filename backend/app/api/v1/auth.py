@@ -224,7 +224,9 @@ def descope_login(
     try:
         claims = validate_descope_session(payload.session_jwt.get_secret_value())
     except Exception as exc:
-        raise HTTPException(status_code=401, detail="Descope session could not be verified") from exc
+        raise HTTPException(
+            status_code=401, detail="Descope session could not be verified"
+        ) from exc
 
     descope_user_id = claims.get("sub")
     if not isinstance(descope_user_id, str) or not descope_user_id.strip():
@@ -233,9 +235,7 @@ def descope_login(
     user = db.scalar(select(User).where(User.descope_user_id == descope_user_id))
     if user is None:
         email_value = claims.get("email")
-        email_verified = (
-            claims.get("email_verified") is True or claims.get("verifiedEmail") is True
-        )
+        email_verified = claims.get("email_verified") is True or claims.get("verifiedEmail") is True
         if not isinstance(email_value, str) or not email_value.strip() or not email_verified:
             raise HTTPException(
                 status_code=403,
@@ -271,7 +271,9 @@ def descope_login(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="This Descope identity is already linked") from exc
+        raise HTTPException(
+            status_code=409, detail="This Descope identity is already linked"
+        ) from exc
 
     _new_session(user, db, response)
     return AuthResponse(

@@ -1,61 +1,73 @@
-# Deployment status and guide
+# Free deployment guide
 
-**Status snapshot:** 2026-11-29
-**Mode:** Free demo deployment
-**GitHub repository:** https://github.com/vinay-hosur/Sahakarya
-
-## Current services
-
-| Service | Plan / location | URL | State |
-| --- | --- | --- | --- |
-| React static site | Render Free | https://sahakarya-web.onrender.com | Deployed |
-| FastAPI API | Render Free Docker service, Ohio | https://sahakarya-api-ewnx.onrender.com | Deployed; readiness returned HTTP 200 |
-| PostgreSQL | Render Free, Ohio | Internal Render connection from the Blueprint | Provisioned; migrations ran at API startup |
-
-The live login page was confirmed loading. A full sign-in, AI completion, GitHub connection, Slack connection, and external write were not smoke-tested after deployment.
-
-The current Blueprint is in render.yaml. It provisions the API, static site, and PostgreSQL together. Both services use manual deploys (autoDeploy is false). The manifest is set to this repository; confirm in the Render dashboard that the existing services are linked to this repository before syncing the Blueprint. The deployed resources were initially provisioned through a different repository, so do not create duplicate services blindly.
+This setup uses one free Render API service, Neon Free PostgreSQL, and Cloudflare Pages for the React app and same-origin API/WebSocket proxy. The hosting bill can stay at $0 within current free-tier quotas. AI provider usage and any optional paid API features are separate; enter provider keys only in Render's secret environment settings.
 
 ## Free-tier limits
 
-- Render Free web services sleep after 15 minutes idle and may take about a minute to wake. See [Render free instance limits](https://render.com/docs/free).
-- Render Free PostgreSQL is limited to 1 GB and expires 30 days after creation, followed by a 14-day recovery period before deletion. Export important data and migrate to a durable database before expiry. See [Render free services](https://render.com/docs/free).
-- This setup has no production SLA or managed backup guarantee. Treat it as a hackathon/demo environment.
-- Model-provider usage, email, object storage, and third-party integration quotas are separate from Render hosting.
+- Render Free web services sleep after 15 minutes without traffic and usually take about a minute to wake. One service consumes the 750 monthly free instance hours for a workspace, so this guide deploys one API service. The free service has limited CPU and memory and is intended for demos and low traffic, not an always-on production SLA. See [Render's free instance limits](https://render.com/docs/free).
+- Neon Free currently provides 100 compute-hours and 1 GB storage per project. Keep the database and API in the same region to reduce database latency. Monitor usage and export important data yourself; this plan is not a managed production backup guarantee. See [Neon's free plan details](https://neon.com/blog/neon-free-plan-1-gb-per-project).
+- Cloudflare Workers/Pages Functions have a 100,000 request/day Free limit and a 10 ms CPU limit per request. The proxy mostly waits on network I/O. See [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/). Cloudflare supports WebSocket proxying through `fetch`; see [WebSocket connections](https://developers.cloudflare.com/workers/runtime-apis/websockets/).
+- Model providers, Slack, and GitHub set their own account, quota, and billing terms. Hosting for this app does not include AI inference credits.
 
-## Remaining environment configuration
+## 1. Create a persistent free database
 
-The Blueprint includes public Descope project configuration and GitHub/Slack Outbound App IDs, but it deliberately does not contain private credentials.
+1. Use the existing Neon Free project in Ohio shown in your signed-in account. The Render API is set to Ohio so it can stay near that database.
+2. Select the production branch/database and copy its **pooled** connection string. Keep it private. It may begin with `postgresql://`; the API normalizes it to the installed psycopg 3 SQLAlchemy driver.
+3. Do not use Render's free PostgreSQL for this deployment: that database expires after 30 days.
 
-- Add the rotated DESCOPE_MANAGEMENT_KEY to the API service's Render secret environment settings before relying on backend Descope management operations or GitHub/Slack Outbound Apps. The rotated key is in the local ignored .env only; it has not been sent to Render.
-- DEFAULT_REASONING_PROVIDER is set to openai and OPENAI_MODEL is configured, but OPENAI_API_KEY is not set in the deployed service. Add a provider key through Render's secret settings or select a provider that is configured.
-- Keep Render's generated INTEGRATION_ENCRYPTION_KEY stable. Rotating it makes previously encrypted fallback credentials unreadable.
-- R2 is not configured. Files above the PostgreSQL fallback limit of 5 MiB require R2 settings. Resend is not configured, so workspace invites use copyable links rather than email.
-- Configure the deployed origin in Descope's allowed domains and each Outbound App redirect URL. Verify the sign-up/sign-in flow and OAuth connection in a test workspace.
+## 2. Deploy the API on Render Free
 
-Never commit provider secrets, database URLs, or management keys. Do not place private values in VITE_ variables.
+1. Push this repository to GitHub and connect the existing API service to it. Reuse the existing Render service rather than creating a duplicate.
+2. In Render, choose **New → Blueprint**, select this repository, and review `render.yaml`. It describes one Docker web service named `sahakarya-api` in Ohio on the Free plan.
+3. In the API service's Environment settings, set `DATABASE_URL` to the Neon pooled connection string. Keep Render's generated `INTEGRATION_ENCRYPTION_KEY`; losing or rotating it makes saved connector credentials unreadable. This deployment uses `https://sahakarya-api-ewnx.onrender.com` as the API origin for Telegram webhooks.
+4. For an existing Blueprint, add any newly declared `sync: false` values manually in the Render API Environment page. In particular, verify `DATABASE_URL`, `DESCOPE_MANAGEMENT_KEY`, and `GEMINI_API_KEY` are set there; never put them in GitHub or frontend variables.
+5. Deploy and wait for `/health/ready` to pass. The container runs Alembic migrations before starting FastAPI. The assigned API URL is `https://sahakarya-api-ewnx.onrender.com`.
 
-## Local development
+The API's first request after a sleep may be slow. The API has no local persistent disk dependency. Workspace records, extracted text, and search chunks are in PostgreSQL. With no R2 configuration, original uploads above 5 MiB are rejected and smaller uploads use legacy PostgreSQL blob storage.
 
-Requirements: Node 20.19+ or 22.12+, Python 3.12+, uv, and Docker Desktop with Docker Engine running.
+## 3. Deploy the UI and same-origin proxy on Cloudflare Pages
 
-For a new checkout, copy .env.example to .env only if .env does not already exist. Never overwrite a working local .env.
+1. Select the existing Cloudflare Pages project connected to this GitHub repository, or create it if it no longer exists.
+2. Set **Root directory** to `frontend`, **Build command** to `npm ci && npm run build`, and **Build output directory** to `dist`.
+3. Add the Pages environment variable `API_BASE_URL=https://sahakarya-api-ewnx.onrender.com` without an API path. Set it for Production and Preview only if preview environments should reach the same API. Do not set `VITE_API_BASE_URL` in production; the browser should call the Pages same-origin proxy.
+4. Set the public Descope frontend variables `VITE_DESCOPE_PROJECT_ID`, `VITE_DESCOPE_FLOW_ID=sahakarya-sign-up-or-in`, `VITE_DESCOPE_GITHUB_OUTBOUND_APP_ID=github`, and `VITE_DESCOPE_SLACK_OUTBOUND_APP_ID=slack`. These are frontend configuration values, not API secrets.
+5. Deploy. `frontend/functions/` supplies `/api/*` and `/health/*` proxies, and `frontend/public/_routes.json` limits the function routes to those paths. The browser uses the Pages hostname for sign-in cookies, REST calls, file downloads, and WebSocket chat.
+6. The current Pages hostname is `https://sahakarya.pages.dev`.
 
-1. Start PostgreSQL from the repository root with **docker compose up -d db**.
-2. From backend, run **uv sync**, then **uv run alembic upgrade head**.
-3. From backend, run **uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000**.
-4. From frontend, run **npm ci**, then **npm run dev**. Open http://localhost:5173.
-5. For the containerized full stack, run **docker compose up --build -d** from the repository root and open http://localhost:8080.
+## 4. Set the public origin and check the app
 
-The API applies Alembic migrations before accepting traffic. Check liveness at /health/live and database readiness at /health/ready. API docs are available at /docs on the API host.
+1. In Render's API Environment settings, set `CORS_ORIGINS`, `PUBLIC_APP_URL`, and `SLACK_FRONTEND_URL` to `https://sahakarya.pages.dev`, with no trailing slash. Keep `SESSION_COOKIE_SECURE=true` and `SESSION_COOKIE_SAMESITE=lax`; the Pages function proxy makes app requests same-origin.
+2. `PUBLIC_API_URL` must be `https://sahakarya-api-ewnx.onrender.com`. The Slack callback is `https://sahakarya.pages.dev/api/v1/integrations/slack/oauth/callback`, and Cloudflare Pages forwards it to the API.
+3. Add `https://sahakarya.pages.dev` to the Descope project's allowed app origins/domains and configure the GitHub and Slack Outbound Apps to return to this origin. The backend also needs the Descope management key to retrieve those user-authorized provider tokens.
+4. Redeploy/restart the API after changing its environment, then deploy the Pages site.
+5. Visit the Pages URL. Verify Descope sign-in, create a project and task, upload/search a small file, post a chat message, and confirm the notification feed works.
 
-## Manual Render deployment flow
+## 5. Add optional integrations and AI
 
-1. Confirm the Blueprint and existing Render services point to https://github.com/vinay-hosur/Sahakarya on branch main.
-2. In Render, sync the Blueprint and inspect the proposed diff. Reuse the existing services/database; do not create duplicates.
-3. Add private values through the Render dashboard, preserving the generated integration encryption key.
-4. Deploy the API and web service manually.
-5. Check https://sahakarya-api-ewnx.onrender.com/health/live and /health/ready, then verify the web app and sign-in.
-6. Export the free Postgres data before expiry. Decide on Neon or another durable PostgreSQL provider before this demo database expires, then update DATABASE_URL and test a migration/backup restore.
+- Add AI provider credentials in Render API environment variables. Gemini (`GEMINI_API_KEY` with `GEMINI_MODEL=gemini-3.1-flash-lite`) is the default and has a provider free tier subject to account quota. Cloudflare Workers AI is an alternative (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, optional `CLOUDFLARE_MODEL`). For Cloudflare, create a token with **Workers AI Read** permission. xAI (`XAI_API_KEY`, `XAI_MODEL=grok-4.3`) is optional and may incur metered charges. The app sends bounded evidence; a model's large context window does not raise SAHAKARYA's per-request limit. Never put keys in GitHub, chat, browser storage, or `VITE_` variables.
+- For Descope-backed GitHub/Slack connections, add `DESCOPE_MANAGEMENT_KEY` to the Render API's secret environment settings and confirm `DESCOPE_PROJECT_ID` plus the Outbound App IDs match Descope. The public project ID and flow ID are configured in Cloudflare Pages; never put the management key in a `VITE_` variable.
+- GitHub: create a narrowly scoped fine-grained token for the intended repository, enable only required repository and Issues permissions, then connect it in **Integrations**. Confirm reads before approving a real issue write.
+- Slack: create a Slack app, set `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and any required `SLACK_USER_SCOPES` in Render, and register the exact Pages callback URL from step 4. Connect a test workspace and verify authorized channel access.
+- Telegram: create a bot using [BotFather](https://t.me/BotFather) and connect its token in **Integrations**. The token is encrypted at rest. Add the bot to a group, adjust privacy via BotFather's `/setprivacy` if it must receive normal group messages, then send a new message so the group appears for explicit workspace/project association. Only new messages received after association are saved; the Bot API does not provide historical group-message sync.
+- Keep Render's generated `INTEGRATION_ENCRYPTION_KEY` stable. Integration tokens are encrypted in the database using this key.
 
-For feature and privacy background, see [DEVELOPER_HANDOFF.md](DEVELOPER_HANDOFF.md). For endpoint details, see [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
+### Optional: 50 MiB file uploads with Cloudflare R2
+
+To allow files larger than the 5 MiB PostgreSQL fallback limit, create an R2 bucket and S3 API credentials in Cloudflare. Add these variables to the Render API service:
+
+- `FILE_STORAGE_ENDPOINT`: `https://<account-id>.r2.cloudflarestorage.com`
+- `FILE_STORAGE_BUCKET`: the bucket name
+- `FILE_STORAGE_ACCESS_KEY_ID`: the R2 access key ID
+- `FILE_STORAGE_SECRET_ACCESS_KEY`: the R2 secret access key
+
+The API stores the original object in R2 and records its object key and metadata in PostgreSQL. New uploads use R2 whenever it is configured. The per-file limit is 50 MiB. Upload progress and transfer errors are shown in the UI; uploads use a single request and are not resumable. Check [current R2 pricing and free usage limits](https://developers.cloudflare.com/r2/pricing/) before relying on a no-cost quota.
+
+### Optional: invitation email through Resend
+
+Verify a sender address/domain with Resend, then set `RESEND_API_KEY` and `INVITATION_FROM_EMAIL` in Render. The invitation workflow remains usable without email: the owner can copy the secure, one-time link and send it using another channel. The invited user must sign in with the matching email before accepting.
+
+## Operational limits
+
+This free setup is suitable for a hackathon demo and low-volume evaluation. A sleeping API, shared free quotas, limited compute/storage, and no production backup/SLA should be expected. Save database exports before important demos. Upgrade only if the app needs always-on responses, larger data, guaranteed backups, or higher throughput.
+
+Do not paste passwords, database URLs, or API tokens into chat. Add them directly to the corresponding provider's secret settings. Live deployment requires signed-in Neon, Render, Cloudflare, and (for external integrations) model/GitHub/Slack accounts.

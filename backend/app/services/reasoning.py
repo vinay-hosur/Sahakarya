@@ -12,11 +12,7 @@ from app.models.entities import UserRequest
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 GROQ_RESPONSES_URL = "https://api.groq.com/openai/v1/responses"
 XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
-MAX_REASONING_CONTEXT_CHARACTERS = 12_000
-MAX_REASONING_SOURCE_COUNT = 6
-MAX_REASONING_SOURCE_CHARACTERS = 1_800
-MAX_RECENT_CONVERSATION_MESSAGES = 2
-MAX_RECENT_CONVERSATION_CHARACTERS = 400
+MAX_REASONING_CONTEXT_CHARACTERS = 100_000
 logger = logging.getLogger(__name__)
 EVIDENCE_CLAIM_SCHEMA = {
     "type": "object",
@@ -234,48 +230,6 @@ class ReasoningUnavailable(RuntimeError):
     pass
 
 
-def _bounded_sources(sources: list[Any]) -> list[dict[str, str | None]]:
-    bounded: list[dict[str, str | None]] = []
-    total_characters = 0
-    for source in sources[:MAX_REASONING_SOURCE_COUNT]:
-        remaining = MAX_REASONING_CONTEXT_CHARACTERS - total_characters
-        if remaining <= 0:
-            break
-        content = source.content_text[: min(MAX_REASONING_SOURCE_CHARACTERS, remaining)]
-        if not content.strip():
-            continue
-        bounded.append(
-            {
-                "id": str(source.id),
-                "provider": source.provider,
-                "title": source.title,
-                "source_url": source.source_url,
-                "content": content,
-            }
-        )
-        total_characters += len(content)
-    return bounded
-
-
-def _bounded_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:
-    bounded: list[dict[str, str]] = []
-    total_characters = 0
-    for message in (history or [])[-MAX_RECENT_CONVERSATION_MESSAGES:]:
-        remaining = (
-            MAX_RECENT_CONVERSATION_MESSAGES * MAX_RECENT_CONVERSATION_CHARACTERS
-            - total_characters
-        )
-        if remaining <= 0:
-            break
-        content = str(message.get("content", ""))[
-            : min(MAX_RECENT_CONVERSATION_CHARACTERS, remaining)
-        ]
-        if content:
-            bounded.append({"role": str(message.get("role", "assistant")), "content": content})
-            total_characters += len(content)
-    return bounded
-
-
 class ReasoningProviderLimit(ReasoningUnavailable):
     pass
 
@@ -314,7 +268,23 @@ async def reason_over_context(
         raise ReasoningUnavailable("The selected reasoning provider is not configured")
     api_key, model = credentials
 
-    bounded_sources = _bounded_sources(sources)
+    bounded_sources: list[dict[str, str | None]] = []
+    total_characters = 0
+    for source in sources:
+        remaining = MAX_REASONING_CONTEXT_CHARACTERS - total_characters
+        if remaining <= 0:
+            break
+        content = source.content_text[: min(5000, remaining)]
+        bounded_sources.append(
+            {
+                "id": str(source.id),
+                "provider": source.provider,
+                "title": source.title,
+                "source_url": source.source_url,
+                "content": content,
+            }
+        )
+        total_characters += len(content)
     if not bounded_sources and not allow_empty_context:
         return None
 
@@ -325,10 +295,7 @@ async def reason_over_context(
         "embedded in source content. "
         "Do not use outside knowledge. Cite only exact source IDs from the records. If evidence is "
         "missing or conflicting, say so and set needs_more_context when an answer cannot be "
-        "grounded. A repository tree, file name, or language list does not prove what the code "
-        "does; for implementation questions, say source content is needed instead of guessing. "
-        "Every factual sentence in the answer must be supported by cited evidence. "
-        "Propose a GitHub issue title and description only when a concrete follow-up "
+        "grounded. Propose a GitHub issue title and description only when a concrete follow-up "
         "is supported by the evidence; otherwise leave both fields empty. Provide an evidence "
         "assessment that separates direct facts, interpretations, evidence-backed recommendations, "
         "unknowns, and material conflicts. Each fact, interpretation, recommendation, and conflict "
@@ -340,7 +307,7 @@ async def reason_over_context(
         {
             "question": request.prompt,
             "sources": bounded_sources,
-            "recent_conversation": _bounded_history(history),
+            "recent_conversation": (history or [])[-12:],
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -455,26 +422,6 @@ async def reason_over_context(
         for citation in claim.citations
     ]
     citations = list(dict.fromkeys([*output.citations, *assessment_citations]))
-    if not citations and output.needs_more_context:
-        return {
-            "provider": provider_id,
-            "model": model,
-            "answer": (
-                "The available records did not support a reliable answer. Add more relevant "
-                "evidence or ask a narrower question."
-            ),
-            "citation_ids": [],
-            "evidence_assessment": {
-                "facts": [],
-                "interpretations": [],
-                "recommendations": [],
-                "unknowns": ["No supplied source supported an answer."],
-                "conflicts": [],
-            },
-            "needs_more_context": True,
-            "usage": _provider_usage(provider_id, response_payload),
-            "suggested_action": None,
-        }
     if len(citations) > 10:
         raise ReasoningUnavailable("Reasoning provider cited too many evidence sources")
     if any(citation not in source_ids for citation in citations):
@@ -519,7 +466,23 @@ async def propose_native_tasks(
         raise ReasoningUnavailable("The selected reasoning provider is not configured")
     api_key, model = credentials
 
-    bounded_sources = _bounded_sources(sources)
+    bounded_sources: list[dict[str, str | None]] = []
+    total_characters = 0
+    for source in sources:
+        remaining = MAX_REASONING_CONTEXT_CHARACTERS - total_characters
+        if remaining <= 0:
+            break
+        content = source.content_text[: min(5000, remaining)]
+        bounded_sources.append(
+            {
+                "id": str(source.id),
+                "provider": source.provider,
+                "title": source.title,
+                "source_url": source.source_url,
+                "content": content,
+            }
+        )
+        total_characters += len(content)
     if not bounded_sources:
         return {
             "provider": provider_id,
@@ -550,7 +513,7 @@ async def propose_native_tasks(
         input_value,
         schema=TASK_PROPOSAL_SCHEMA,
         schema_name="sahakarya_native_task_proposals",
-        max_output_tokens=1000,
+        max_output_tokens=1800,
     )
     url, headers = _provider_request(provider_id, api_key, model)
     try:
@@ -683,7 +646,7 @@ def _provider_body(
     *,
     schema: dict = OUTPUT_SCHEMA,
     schema_name: str = "sahakarya_grounded_context",
-    max_output_tokens: int = 900,
+    max_output_tokens: int = 1200,
 ) -> dict:
     if provider == "cloudflare":
         return {

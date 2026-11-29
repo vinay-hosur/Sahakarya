@@ -90,6 +90,6 @@ Statuses: `Done` = implemented and verified at stated scope; `In progress` = act
 | ID | Task | Status | Acceptance |
 | --- | --- | --- | --- |
 | P8-01 | Reproducible setup and native demo guide | In progress | README provides setup and a full native walkthrough. No seeded workspace is shipped; create demo records in the signed-in workspace. |
-| P8-02 | Deployment and operational hardening | In progress | Free Render API, static site, and PostgreSQL are deployed; API readiness returned HTTP 200. Demo only: the database expires after 30 days, provider secrets and live integration checks remain, and backups/monitoring/rate-limit hardening are still needed. See DEVELOPER_HANDOFF.md. |
+| P8-02 | Deployment and operational hardening | In progress | Free deployment path configured for one Render API in Ohio, the existing Neon Free database in Ohio, and Cloudflare Pages with REST/WebSocket proxy; locally validated. Accounts are ready; live provisioning is in progress. Free-tier sleep/quota limits and backup/monitoring/rate-limit hardening remain. |
 | P8-03 | Expand critical tests and real smoke-test report | Done | 59 backend tests, Ruff, frontend lint/build, Pages proxy assertions, migration head, Docker health, and local PostgreSQL HTTP workflows are recorded in TEST_REPORT.md. Live external-provider tests remain unperformed. |
 

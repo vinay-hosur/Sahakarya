@@ -268,23 +268,8 @@ def _workspace_evidence(
             sources.append(_source(decision.id, "native_decision", decision.title, content))
             seen.add(decision.id)
 
-    external_query = select(ContextItem).where(
-        ContextItem.workspace_id == workspace_id,
-        ContextItem.source_type.notin_(
-            {
-                "github:github_rest_readme",
-                "github:github_rest_source_file",
-                "github:search_code",
-            }
-        ),
-    )
+    external_query = select(ContextItem).where(ContextItem.workspace_id == workspace_id)
     external = db.scalars(external_query.order_by(ContextItem.fetched_at.desc()).limit(40)).all()
-    external = [
-        item
-        for item in external
-        if (item.metadata_json or {}).get("content_type") not in {"readme", "source_file"}
-        and (item.metadata_json or {}).get("tool_name") != "search_code"
-    ]
     external_rows = [
         (relevance_score(prompt, f"{item.title}\n{item.content_text}"), item) for item in external
     ]
@@ -338,10 +323,6 @@ def _workspace_evidence(
             )
             seen.add(message.id)
 
-    sources.sort(
-        key=lambda source: relevance_score(prompt, f"{source.title}\n{source.content_text}"),
-        reverse=True,
-    )
     return sources[:24]
 
 
@@ -373,11 +354,7 @@ async def suggest_project_tasks(
     _workspace_role(db, workspace_id, user.id)
     _validate_project(db, workspace_id, project_id)
     provider = payload.provider or settings.active_reasoning_provider
-    sources = [
-        source
-        for source in _workspace_evidence(db, workspace_id, payload.prompt, project_id)
-        if relevance_score(payload.prompt, f"{source.title}\n{source.content_text}") > 0
-    ]
+    sources = _workspace_evidence(db, workspace_id, payload.prompt, project_id)
     memories = db.scalars(
         select(AssistantMemory)
         .where(
@@ -390,7 +367,6 @@ async def suggest_project_tasks(
     sources.extend(
         _source(memory.id, "workspace_memory", "Saved workspace memory", memory.content)
         for memory in memories
-        if relevance_score(payload.prompt, memory.content) > 0
     )
     try:
         result = await propose_native_tasks(payload.prompt, sources, provider=provider)
@@ -471,20 +447,24 @@ async def send_message(
     _workspace_role(db, workspace_id, user.id)
     _validate_project(db, workspace_id, payload.project_id)
     provider = payload.provider or settings.active_reasoning_provider
+    credentials = settings.reasoning_credentials(provider)
+    if credentials is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No configured reasoning model is available. Configure a provider and model "
+                "on the API."
+            ),
+        )
+
     history_rows = db.scalars(
         select(AssistantMessage)
         .where(AssistantMessage.workspace_id == workspace_id)
         .order_by(AssistantMessage.created_at.desc(), AssistantMessage.id.desc())
-        .limit(4)
+        .limit(12)
     ).all()
-    history = [
-        {"role": row.role, "content": row.content[:600]} for row in reversed(history_rows)
-    ]
-    sources = [
-        source
-        for source in _workspace_evidence(db, workspace_id, payload.prompt, payload.project_id)
-        if relevance_score(payload.prompt, f"{source.title}\n{source.content_text}") > 0
-    ]
+    history = [{"role": row.role, "content": row.content[:1500]} for row in reversed(history_rows)]
+    sources = _workspace_evidence(db, workspace_id, payload.prompt, payload.project_id)
     memories_query = select(AssistantMemory).where(AssistantMemory.workspace_id == workspace_id)
     if payload.project_id is not None:
         memories_query = memories_query.where(
@@ -495,54 +475,24 @@ async def send_message(
         memories_query.order_by(AssistantMemory.created_at.desc()).limit(24)
     ).all()
     for memory in memories:
-        if relevance_score(payload.prompt, memory.content) > 0:
-            sources.append(
-                _source(memory.id, "workspace_memory", "Saved workspace memory", memory.content)
-            )
+        sources.append(
+            _source(memory.id, "workspace_memory", "Saved workspace memory", memory.content)
+        )
 
-    if not sources:
-        answer = {
-            "provider": None,
-            "model": None,
-            "answer": (
-                "I could not find workspace evidence that matches this question. Add or connect "
-                "a relevant project record, document, decision, or memory, then ask again."
-            ),
-            "citation_ids": [],
-            "evidence_assessment": {
-                "facts": [],
-                "interpretations": [],
-                "recommendations": [],
-                "unknowns": ["No matching workspace evidence was found."],
-                "conflicts": [],
-            },
-            "needs_more_context": True,
-            "usage": None,
-            "suggested_action": None,
-        }
-    else:
-        if settings.reasoning_credentials(provider) is None:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "No configured reasoning model is available. Configure a provider and model "
-                    "on the API."
-                ),
-            )
-        try:
-            answer = await reason_over_context(
-                SimpleNamespace(prompt=payload.prompt),
-                sources,
-                provider=provider,
-                history=history,
-                allow_empty_context=False,
-            )
-        except ReasoningProviderLimit as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except ReasoningUnavailable as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if answer is None:
-            raise HTTPException(status_code=503, detail="The selected AI provider is not configured.")
+    try:
+        answer = await reason_over_context(
+            SimpleNamespace(prompt=payload.prompt),
+            sources,
+            provider=provider,
+            history=history,
+            allow_empty_context=True,
+        )
+    except ReasoningProviderLimit as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ReasoningUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if answer is None:
+        raise HTTPException(status_code=503, detail="The selected AI provider is not configured.")
 
     citation_sources = {str(source.id): source for source in sources}
     citations = [

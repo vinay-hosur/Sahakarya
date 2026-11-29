@@ -159,7 +159,10 @@ class Settings(BaseSettings):
         return [
             {"id": provider_id, "label": label, "model": model.strip()}
             for provider_id, label, api_key, model in configured
-            if api_key and api_key.get_secret_value().strip() and model and model.strip()
+            if api_key
+            and api_key.get_secret_value().strip()
+            and model
+            and model.strip()
             and (provider_id != "cloudflare" or (self.cloudflare_account_id or "").strip())
         ]
 

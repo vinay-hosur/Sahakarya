@@ -4,7 +4,6 @@ import { apiBaseUrl } from './api'
 type Project = { id: string; name: string }
 type Provider = { id: string; label: string; model: string }
 type Citation = { id: string; title: string; provider: string; source_url: string | null }
-type TokenUsage = { input_tokens?: number; output_tokens?: number; total_tokens?: number }
 type EvidenceClaim = { statement: string; citations: string[] }
 export type EvidenceAssessment = {
   facts: EvidenceClaim[]
@@ -22,7 +21,6 @@ type Message = {
   model: string | null
   citations: Citation[]
   evidence_assessment: EvidenceAssessment | null
-  usage: TokenUsage | null
   created_at: string
 }
 type Memory = {
@@ -43,13 +41,6 @@ function errorDetail(payload: unknown, fallback: string) {
 
 function shortDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value))
-}
-
-function tokenTotal(usage: TokenUsage) {
-  if (typeof usage.total_tokens === 'number') return usage.total_tokens
-  const input = usage.input_tokens ?? 0
-  const output = usage.output_tokens ?? 0
-  return input || output ? input + output : null
 }
 
 function EvidenceLinks({ ids, citations }: { ids: string[]; citations: Citation[] }) {
@@ -212,7 +203,7 @@ export default function AssistantPanel({
           <div className="assistant-messages" aria-live="polite">
             {messages.length === 0 && <div className="assistant-empty"><span className="assistant-spark">✦</span><strong>Bring the project context together</strong><p>Ask about team decisions, documents, tasks, or what a new contributor should know.</p></div>}
             {messages.map((message) => <article key={message.id} className={`assistant-message ${message.role}`}>
-              <div className="assistant-message-meta"><strong>{message.role === 'assistant' ? 'SAHAKARYA' : message.author_display_name || 'Workspace member'}</strong><time>{shortDate(message.created_at)}</time>{message.provider && <span>{message.provider} · {message.model}</span>}{message.usage && tokenTotal(message.usage) !== null && <span>{tokenTotal(message.usage)?.toLocaleString()} tokens</span>}</div>
+              <div className="assistant-message-meta"><strong>{message.role === 'assistant' ? 'SAHAKARYA' : message.author_display_name || 'Workspace member'}</strong><time>{shortDate(message.created_at)}</time>{message.provider && <span>{message.provider} · {message.model}</span>}</div>
               <p>{message.content}</p>
               {message.evidence_assessment && <EvidenceBreakdown assessment={message.evidence_assessment} citations={message.citations} />}
               {message.citations.length > 0 && <div className="assistant-citations"><span>Evidence</span>{message.citations.map((citation) => citation.source_url?.startsWith('http')
@@ -226,7 +217,7 @@ export default function AssistantPanel({
             <textarea id="assistant-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={3000} rows={3} placeholder="Ask for a project brief, decision summary, or next-step recommendation…" disabled={!providers.length || busy} />
             <button type="submit" disabled={!prompt.trim() || !provider || busy}>{busy ? 'Thinking…' : 'Send'}</button>
           </form>
-          <p className="assistant-privacy">The selected model receives your prompt and a bounded set of matching workspace records. Repository code and README excerpts are excluded from this assistant. Workspace conversation and memory are shared with workspace members; provider token usage is shown when available.</p>
+          <p className="assistant-privacy">The selected model receives your prompt and a bounded set of matching workspace records. API keys stay on the server.</p>
         </div>
 
         <aside className="assistant-memory-panel" aria-labelledby="memory-title">
