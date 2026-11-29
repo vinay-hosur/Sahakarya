@@ -118,12 +118,13 @@ Invitation tokens expire after seven days and only their SHA-256 hashes are stor
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/workspaces/{workspace_id}/integrations` | List provider status and discovered capabilities. Secret values are never returned. |
+| GET | `/api/v1/workspaces/{workspace_id}/integrations/catalog` | List only server-allowlisted adapters, their fixed endpoint/protocol/read capabilities, verification behavior, current workspace status, signed-in Descope user's connected app status, unsupported app count, and encryption setup status. Unknown Descope app IDs and all credentials are withheld. |
 | POST | `/api/v1/workspaces/{workspace_id}/integrations/{provider}/connect` | Connect or recheck GitHub with `{ "access_token": "..." }`; credentials are encrypted server-side. Raw Slack-token requests return 409; Slack uses OAuth. |
 | POST | `/api/v1/workspaces/{workspace_id}/integrations/slack/oauth/start` | Owner/member only. Creates short-lived single-use state and returns Slack's authorization URL. Requires Slack client settings, an HTTPS callback, and `INTEGRATION_ENCRYPTION_KEY`. |
 | GET | `/api/v1/integrations/slack/oauth/callback` | Slack OAuth callback. Validates/consumes the state, exchanges the code, encrypts the issued token, verifies MCP tool discovery, and redirects to `SLACK_FRONTEND_URL`. |
 | DELETE | `/api/v1/workspaces/{workspace_id}/integrations/{provider}` | Owner/member only. Removes a local integration; Slack is revoked with `auth.revoke` first. A revocation failure leaves the integration configured. GitHub tokens must be revoked in GitHub separately. |
 | GET | `/api/v1/workspaces/{workspace_id}/integrations/telegram/status` | Return Telegram connection status and bot identity without returning the token. |
-| POST | `/api/v1/workspaces/{workspace_id}/integrations/telegram/connect` | Validate a bot token with Telegram `getMe`, encrypt it, and register a secret-verified webhook. Requires `INTEGRATION_ENCRYPTION_KEY` and HTTPS `PUBLIC_API_URL`. |
+| POST | `/api/v1/workspaces/{workspace_id}/integrations/telegram/connect` | Validate a bot token with Telegram `getMe`, encrypt it, register a secret-verified webhook, and confirm the configured URL with `getWebhookInfo`. Requires `INTEGRATION_ENCRYPTION_KEY` and a public HTTPS API origin in `PUBLIC_API_URL`. |
 | GET | `/api/v1/workspaces/{workspace_id}/integrations/telegram/chats` | List discovered groups, their association, and synchronization time. |
 | PATCH | `/api/v1/workspaces/{workspace_id}/integrations/telegram/chats/{chat_id}` | Enable/pause a discovered group and associate it with a same-workspace project. |
 | DELETE | `/api/v1/workspaces/{workspace_id}/integrations/telegram` | Remove the webhook and credential while retaining previously captured group context. |

@@ -917,9 +917,8 @@ async def retrieve_from_integration(
     access_token: str,
     prompt: str,
 ) -> list[RetrievedContext]:
-    endpoint = integration.config_json.get("endpoint") or PROVIDERS.get(
-        integration.provider, {}
-    ).get("endpoint")
+    provider_config = PROVIDERS.get(integration.provider)
+    endpoint = provider_config.get("endpoint") if provider_config else None
     if not endpoint:
         return []
     if integration.provider == "github" and github_repository_intent(prompt):

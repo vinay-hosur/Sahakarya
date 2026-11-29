@@ -205,6 +205,34 @@ def test_github_repository_question_retrieves_readme_tree_and_source(monkeypatch
     assert "https://api.github.com/repos/limitless/sahakarya/readme" in calls
 
 
+def test_mcp_retrieval_ignores_untrusted_stored_endpoint(monkeypatch) -> None:
+    called: list[str] = []
+
+    def fail_before_connection(endpoint: str, **_kwargs):
+        called.append(endpoint)
+        raise RuntimeError("stop before network")
+
+    monkeypatch.setattr(context_retrieval, "streamable_http_client", fail_before_connection)
+    integration = SimpleNamespace(
+        provider="github",
+        config_json={"endpoint": "http://127.0.0.1:9999/attacker-controlled"},
+    )
+
+    async def run():
+        return await context_retrieval.retrieve_from_integration(
+            integration, "test-token", "Search issues about migrations"
+        )
+
+    try:
+        asyncio.run(run())
+    except RuntimeError as exc:
+        assert str(exc) == "stop before network"
+    else:
+        raise AssertionError("The MCP transport should have been intercepted")
+
+    assert called == [context_retrieval.PROVIDERS["github"]["endpoint"]]
+
+
 def test_public_github_repository_uses_anonymous_reads_when_saved_token_is_restricted(
     monkeypatch,
 ) -> None:

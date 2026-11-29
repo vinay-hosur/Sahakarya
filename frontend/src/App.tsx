@@ -10,10 +10,10 @@ import ChatPanel from './ChatPanel'
 import AssistantPanel from './AssistantPanel'
 import TelegramIntegrationPanel from './TelegramIntegration'
 import WorkspaceOverview from './WorkspaceOverview'
+import ProviderCatalogDetails, { type ProviderCatalog } from './ProviderCatalogDetails'
 import {
   DescopeSignIn,
 } from './DescopeRuntime'
-import { githubOutboundAppId, slackOutboundAppId } from './descopeConfig'
 import { apiBaseUrl } from './api'
 import './App.css'
 
@@ -141,6 +141,8 @@ type InstanceMeta = {
   reasoning_providers: ReasoningProvider[]
   slack_oauth_configured: boolean
   descope_outbound_configured?: boolean
+  integration_encryption_configured: boolean
+  integration_encryption_detail: string | null
   object_storage_configured: boolean
   max_upload_bytes: number
   database_upload_limit_bytes: number
@@ -292,10 +294,12 @@ function App({
   const [expandedProjectId, setExpandedProjectId] = useState('')
   const [expandedOverviewProjectId, setExpandedOverviewProjectId] = useState('')
   const [integrations, setIntegrations] = useState<Integration[]>([])
+  const [providerCatalog, setProviderCatalog] = useState<ProviderCatalog | null>(null)
   const [integrationBusy, setIntegrationBusy] = useState('')
   const [integrationMessage, setIntegrationMessage] = useState(readSlackOAuthMessage)
   const [slackOAuthConfigured, setSlackOAuthConfigured] = useState(false)
-  const [descopeOutboundConfigured, setDescopeOutboundConfigured] = useState(false)
+  const [integrationEncryptionConfigured, setIntegrationEncryptionConfigured] = useState(false)
+  const [integrationEncryptionDetail, setIntegrationEncryptionDetail] = useState('')
   const [notifications, setNotifications] = useState<WorkspaceNotification[]>([])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [notificationMessage, setNotificationMessage] = useState('')
@@ -331,6 +335,15 @@ function App({
     const response = await apiRequest(`/api/v1/workspaces/${workspaceId}/notifications?limit=50`)
     if (!response.ok) throw new Error('Could not load notifications.')
     return (await response.json()) as WorkspaceNotification[]
+  }, [])
+
+  const refreshIntegrationState = useCallback(async (workspaceId: string) => {
+    const [integrationResponse, catalogResponse] = await Promise.all([
+      apiRequest(`/api/v1/workspaces/${workspaceId}/integrations`),
+      apiRequest(`/api/v1/workspaces/${workspaceId}/integrations/catalog`),
+    ])
+    if (integrationResponse.ok) setIntegrations((await integrationResponse.json()) as Integration[])
+    if (catalogResponse.ok) setProviderCatalog((await catalogResponse.json()) as ProviderCatalog)
   }, [])
 
   const refreshHealth = useCallback(async () => {
@@ -377,7 +390,8 @@ function App({
         setReasoningProviders(meta.reasoning_providers || [])
         setSelectedReasoningProvider(meta.reasoning_provider || meta.reasoning_providers?.[0]?.id || '')
         setSlackOAuthConfigured(meta.slack_oauth_configured)
-        setDescopeOutboundConfigured(meta.descope_outbound_configured === true)
+        setIntegrationEncryptionConfigured(meta.integration_encryption_configured)
+        setIntegrationEncryptionDetail(meta.integration_encryption_detail || '')
         setObjectStorageConfigured(meta.object_storage_configured)
         setInvitationEmailConfigured(meta.invitation_email_configured)
       }
@@ -486,8 +500,9 @@ function App({
       window.sessionStorage.removeItem(descopeOutboundIntentKey)
       setIntegrationBusy('')
       descopeOutboundComplete.current = ''
+      void refreshIntegrationState(intent.workspaceId)
     })
-  }, [descopeEnabled, sessionState])
+  }, [descopeEnabled, refreshIntegrationState, sessionState])
 
   useEffect(() => {
     if (sessionState !== 'signed-in' || !selectedWorkspaceId) return
@@ -525,17 +540,29 @@ function App({
   useEffect(() => {
     if (sessionState !== 'signed-in' || !selectedWorkspaceId) return
     let isCurrent = true
-    void apiRequest(`/api/v1/workspaces/${selectedWorkspaceId}/integrations`)
-      .then(async (response) => {
+    void Promise.all([
+      apiRequest(`/api/v1/workspaces/${selectedWorkspaceId}/integrations`),
+      apiRequest(`/api/v1/workspaces/${selectedWorkspaceId}/integrations/catalog`),
+    ])
+      .then(async ([integrationResponse, catalogResponse]) => {
         if (!isCurrent) return
-        if (response.ok) setIntegrations((await response.json()) as Integration[])
-        else setIntegrationMessage('Could not load this workspace’s integrations.')
+        if (!integrationResponse.ok || !catalogResponse.ok) {
+          throw new Error('Could not load this workspace’s integrations.')
+        }
+        const [integrationRows, catalog] = await Promise.all([
+          integrationResponse.json(),
+          catalogResponse.json(),
+        ])
+        if (isCurrent) {
+          setIntegrations(integrationRows as Integration[])
+          setProviderCatalog(catalog as ProviderCatalog)
+        }
       })
       .catch(() => {
         if (isCurrent) setIntegrationMessage('The API could not load integrations.')
       })
     return () => { isCurrent = false }
-  }, [sessionState, selectedWorkspaceId])
+  }, [refreshIntegrationState, sessionState, selectedWorkspaceId])
 
   useEffect(() => {
     if (sessionState !== 'signed-in' || !selectedWorkspaceId) return
@@ -562,6 +589,7 @@ function App({
     setEditingProjectId('')
     setExpandedProjectId('')
     setIntegrations([])
+    setProviderCatalog(null)
     setIntegrationMessage('')
     setContextRequests([])
     setActiveContextRequest(null)
@@ -759,10 +787,10 @@ function App({
       setIntegrations((current) => [...current.filter((item) => item.provider !== provider), result as Integration])
       form.reset()
       setIntegrationMessage(`${provider === 'github' ? 'GitHub' : 'Slack'} MCP verified. ${result.capabilities.length} tools discovered.`)
+      await refreshIntegrationState(selectedWorkspaceId)
     } catch (error) {
       setIntegrationMessage(error instanceof Error ? error.message : 'The API could not be reached.')
-      const response = await apiRequest(`/api/v1/workspaces/${selectedWorkspaceId}/integrations`).catch(() => null)
-      if (response?.ok) setIntegrations((await response.json()) as Integration[])
+      await refreshIntegrationState(selectedWorkspaceId).catch(() => undefined)
     } finally {
       setIntegrationBusy('')
     }
@@ -789,9 +817,42 @@ function App({
     }
   }
 
+  async function verifyDescopeIntegration(provider: 'github' | 'slack') {
+    if (!selectedWorkspaceId) return
+    setIntegrationBusy(provider)
+    setIntegrationMessage(`Verifying ${provider === 'github' ? 'GitHub' : 'Slack'} with MCP…`)
+    try {
+      const response = await apiRequest(
+        `/api/v1/workspaces/${selectedWorkspaceId}/integrations/${provider}/descope/complete`,
+        { method: 'POST' },
+      )
+      const result = await response.json()
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Provider connection could not be verified.')
+      setIntegrationMessage(`${provider === 'github' ? 'GitHub' : 'Slack'} verified. ${result.capabilities.length} MCP tools discovered.`)
+      await refreshIntegrationState(selectedWorkspaceId)
+    } catch (error) {
+      setIntegrationMessage(error instanceof Error ? error.message : 'Provider connection could not be verified.')
+    } finally {
+      setIntegrationBusy('')
+    }
+  }
+
   async function connectDescopeIntegration(provider: 'github' | 'slack') {
     if (!selectedWorkspaceId || !connectOutbound) return
-    const appId = provider === 'github' ? githubOutboundAppId : slackOutboundAppId
+    const entry = providerCatalog?.providers.find((item) => item.id === provider)
+    if (entry?.descope_connection_status === 'connected') {
+      await verifyDescopeIntegration(provider)
+      return
+    }
+    if (providerCatalog?.descope_status !== 'ready') {
+      setIntegrationMessage(providerCatalog?.descope_detail || 'Descope connection status is unavailable. Check backend setup and retry.')
+      return
+    }
+    const appId = entry?.descope_app_id
+    if (!appId) {
+      setIntegrationMessage('SAHAKARYA has no allowlisted Descope adapter for this provider.')
+      return
+    }
     const intent: DescopeOutboundIntent = { provider, workspaceId: selectedWorkspaceId }
     setIntegrationMessage('Opening Descope authorization…')
     setIntegrationBusy(provider)
@@ -823,6 +884,7 @@ function App({
         : provider === 'slack'
           ? 'Slack disconnected and its token was revoked.'
           : 'GitHub disconnected from SAHAKARYA. Revoke the token in GitHub if it should no longer be valid.')
+      await refreshIntegrationState(selectedWorkspaceId)
     } catch (error) {
       setIntegrationMessage(error instanceof Error ? error.message : 'Could not disconnect this integration.')
     } finally {
@@ -879,8 +941,7 @@ function App({
       })
       const result = (await response.json()) as ContextRequest & { detail?: string }
       if (response.ok) {
-        const integrationResponse = await apiRequest(`/api/v1/workspaces/${selectedWorkspaceId}/integrations`)
-        if (integrationResponse.ok) setIntegrations((await integrationResponse.json()) as Integration[])
+        await refreshIntegrationState(selectedWorkspaceId)
       }
       if (!response.ok && response.status === 404 && result.detail === 'Workspace not found') {
         const authResponse = await apiRequest('/api/v1/auth/me')
@@ -1384,21 +1445,37 @@ function App({
           <div className="integration-grid">
             {(['github', 'slack'] as const).map((provider) => {
               const integration = integrations.find((item) => item.provider === provider)
+              const catalogEntry = providerCatalog?.providers.find((item) => item.id === provider)
               const label = provider === 'github' ? 'GitHub' : 'Slack'
+              const encryptionMissing = !descopeEnabled && !integrationEncryptionConfigured
               const slackSetupMissing = provider === 'slack' && !descopeEnabled && !slackOAuthConfigured
-              const descopeSetupMissing = descopeEnabled && !descopeOutboundConfigured
+              const descopeSetupMissing = descopeEnabled && providerCatalog?.descope_status !== 'ready'
+              const setupMissing = encryptionMissing || slackSetupMissing || descopeSetupMissing || catalogEntry?.status === 'setup_incomplete'
+              const providerStatus = setupMissing ? 'setup_incomplete' : catalogEntry?.status
+                || (integration?.status === 'connected' ? 'verified' : integration?.status)
+              const providerStatusLabel = providerStatus === 'verified' ? 'Verified'
+                : providerStatus === 'connected_in_descope' ? 'Connected in Descope'
+                  : providerStatus === 'setup_incomplete' ? 'Setup incomplete'
+                    : providerStatus === 'error' ? 'Needs attention'
+                      : providerStatus === 'unsupported_adapter' ? 'Unsupported adapter'
+                        : 'Not connected'
+              const providerStatusClass = providerStatus === 'verified' ? 'connected'
+                : providerStatus === 'error' ? 'error'
+                  : providerStatus === 'setup_incomplete' || providerStatus === 'unsupported_adapter' ? 'unsupported'
+                    : providerStatus === 'connected_in_descope' ? 'connected-in-descope'
+                      : 'not_configured'
               return (
                 <article className="integration-card" key={provider}>
                   <div className="integration-card-top">
                     <div className={`integration-mark ${provider}`}>{provider === 'github' ? 'GH' : 'S'}</div>
                     <div><div className="card-kicker">MCP SERVER</div><h3>{label}</h3></div>
-                    <span className={`integration-status ${(slackSetupMissing || descopeSetupMissing) && integration?.status !== 'connected' ? 'unsupported' : integration?.status || 'not_configured'}`}>
+                    <span className={`integration-status ${providerStatusClass}`}>
                       <span className="small-dot" />
-                      {integration?.status === 'connected' ? 'Verified' : integration?.status === 'error' ? 'Needs attention' : slackSetupMissing || descopeSetupMissing ? 'Setup incomplete' : 'Not connected'}
+                      {providerStatusLabel}
                     </span>
                   </div>
-                  <p className="integration-endpoint">{integration?.endpoint || (provider === 'github' ? 'api.githubcopilot.com/mcp' : 'mcp.slack.com/mcp')}</p>
-                  {integration?.status === 'connected' ? (
+                  <p className="integration-endpoint">{catalogEntry?.endpoint || integration?.endpoint || (provider === 'github' ? 'api.githubcopilot.com/mcp' : 'mcp.slack.com/mcp')}</p>
+                  {integration?.status === 'connected' && providerStatus === 'verified' ? (
                     <div className="tool-discovery">
                       <strong>{integration.capabilities.length} tools discovered</strong>
                       <div className="tool-chip-list">
@@ -1409,16 +1486,18 @@ function App({
                   ) : descopeEnabled ? (
                     <>
                       {descopeSetupMissing ? (
-                        <div className="integration-unavailable" role="note">Set the Descope management key in the backend environment to enable provider connections.</div>
+                        <div className="integration-unavailable" role="note">{providerCatalog?.descope_detail || 'Configure DESCOPE_MANAGEMENT_KEY on the backend before connecting providers.'}</div>
                       ) : (
                         <>
-                          <p className="integration-help">Authorize your {label} account with Descope. SAHAKARYA verifies the MCP server and keeps provider tokens in Descope.</p>
+                          <p className="integration-help">Authorize your {label} account with Descope. SAHAKARYA verifies the MCP server and keeps provider tokens in Descope. {catalogEntry?.status_detail || ''}</p>
                           <button type="button" onClick={() => void connectDescopeIntegration(provider)} disabled={integrationBusy === provider || !canManageWorkspace}>
-                            {integrationBusy === provider ? 'Opening Descope…' : integration?.credential_configured ? `Reconnect ${label}` : `Connect ${label}`}
+                            {integrationBusy === provider ? 'Connecting…' : catalogEntry?.descope_connection_status === 'connected' ? `Verify ${label} with SAHAKARYA` : catalogEntry?.credential_configured ? `Reconnect ${label}` : `Connect ${label}`}
                           </button>
                         </>
                       )}
                     </>
+                  ) : encryptionMissing ? (
+                    <div className="integration-unavailable" role="note">{integrationEncryptionDetail || 'Configure INTEGRATION_ENCRYPTION_KEY on the API before submitting connector credentials.'}</div>
                   ) : provider === 'slack' && !slackOAuthConfigured ? (
                     <div className="integration-unavailable" role="note">Add a Slack client ID, client secret, and HTTPS callback URL to the API configuration to enable OAuth.</div>
                   ) : provider === 'slack' ? (
@@ -1429,26 +1508,30 @@ function App({
                       </button>
                     </>
                   ) : (
-                    <p className="integration-help">Use a fine-grained GitHub personal access token scoped to the repository you plan to use.</p>
+                    <p className="integration-help">Use a fine-grained GitHub personal access token scoped to the repositories and read capabilities your team needs.</p>
                   )}
-                  {integration?.status === 'connected' && <button type="button" className="integration-disconnect" onClick={() => void disconnectIntegration(provider)} disabled={integrationBusy === `disconnect-${provider}` || !canManageWorkspace}>
+                  {integration?.credential_configured && <button type="button" className="integration-disconnect" onClick={() => void disconnectIntegration(provider)} disabled={integrationBusy === `disconnect-${provider}` || !canManageWorkspace}>
                     {integrationBusy === `disconnect-${provider}` ? 'Disconnecting…' : 'Disconnect'}
                   </button>}
                   {provider === 'github' && !descopeEnabled && <form className="integration-connect-form" onSubmit={(event) => void connectIntegration(event, 'github')}>
                     <label htmlFor={`${provider}-token`}>{integration?.credential_configured ? 'Replace token (optional)' : 'Access token'}</label>
                     <div>
-                      <input id={`${provider}-token`} name="access_token" type="password" autoComplete="new-password" placeholder={integration?.credential_configured ? 'Saved encrypted · leave blank to recheck' : 'Paste access token'} minLength={10} maxLength={4096} />
-                      <button type="submit" disabled={integrationBusy === provider}>{integrationBusy === provider ? 'Verifying…' : integration?.credential_configured ? 'Recheck' : 'Connect'}</button>
+                      <input id={`${provider}-token`} name="access_token" type="password" autoComplete="new-password" placeholder={integration?.credential_configured ? 'Saved encrypted · leave blank to recheck' : 'Paste access token'} minLength={10} maxLength={4096} disabled={encryptionMissing} />
+                      <button type="submit" disabled={integrationBusy === provider || encryptionMissing}>{integrationBusy === provider ? 'Verifying…' : integration?.credential_configured ? 'Recheck' : 'Connect'}</button>
                     </div>
                   </form>}
+                  <ProviderCatalogDetails provider={catalogEntry} />
                   {integration?.last_error && <p className="integration-error">{integration.last_error}</p>}
-                  {integration?.last_checked_at && <p className="integration-checked">Last checked {formatCheckTime(integration.last_checked_at)}</p>}
+                  {(integration?.last_checked_at || catalogEntry?.last_checked_at) && <p className="integration-checked">Last checked {formatCheckTime(integration?.last_checked_at || catalogEntry?.last_checked_at || '')}</p>}
                 </article>
               )
             })}
           </div>
+          {providerCatalog && providerCatalog.unsupported_descope_app_count > 0 && <p className="integration-unavailable" role="status">
+            <strong>Unsupported adapter:</strong> {providerCatalog.unsupported_descope_app_count} app{providerCatalog.unsupported_descope_app_count === 1 ? ' is' : 's are'} connected in Descope; SAHAKARYA adapter not available yet. Only allowlisted providers shown here can be used.
+          </p>}
           <div className="integration-grid telegram-integration-grid">
-            <TelegramIntegrationPanel workspaceId={selectedWorkspaceId} projects={projects} canWrite={canManageWorkspace} />
+            <TelegramIntegrationPanel workspaceId={selectedWorkspaceId} projects={projects} canWrite={canManageWorkspace} catalogEntry={providerCatalog?.providers.find((item) => item.id === 'telegram')} encryptionConfigured={integrationEncryptionConfigured} encryptionDetail={integrationEncryptionDetail} />
           </div>
           {integrationMessage && <p className="integration-message" role="status">{integrationMessage}</p>}
         </section>

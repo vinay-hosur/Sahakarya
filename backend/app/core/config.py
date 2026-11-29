@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.integration_providers import PROVIDER_REGISTRY
+
 
 class Settings(BaseSettings):
     app_name: str = "SAHAKARYA API"
@@ -103,10 +105,12 @@ class Settings(BaseSettings):
         )
 
     def descope_outbound_app_id(self, provider: str) -> str:
-        return {
-            "github": self.descope_github_outbound_app_id,
-            "slack": self.descope_slack_outbound_app_id,
-        }.get(provider, "")
+        entry = PROVIDER_REGISTRY.get(provider)
+        if not entry:
+            return ""
+        setting = entry.get("descope_app_setting")
+        default = entry.get("descope_app_default")
+        return str(getattr(self, setting, "") or default or "").strip()
 
     @property
     def slack_callback_uri(self) -> str:

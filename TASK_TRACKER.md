@@ -77,6 +77,8 @@ Statuses: `Done` = implemented and verified at stated scope; `In progress` = act
 | P6-03 | Implement registered-app Slack OAuth | Blocked on configuration | OAuth start/callback, hashed single-use state, role checks, encrypted token storage, MCP discovery, reconnect, revocation on disconnect, and mocked tests are implemented. A registered Slack app, allowed scopes, client credentials, and public HTTPS callback are required for live verification. |
 | P6-04 | Combine native/GitHub/Slack context | Not started | One request searches all permitted sources; unauthorized channels are excluded. |
 | P6-05 | Improve GitHub repository queries | Done | Repository count/list intents use authenticated GitHub REST pagination and return attributed evidence; automated tests mock API responses. Live account verification still requires the workspace's GitHub credential. |
+| P6-06 | Safe provider catalog and Descope Outbound visibility | Done | Backend allowlist describes GitHub/Slack MCP and Telegram Bot API adapters. Descope management API lists the signed-in user's connected app IDs; unknown IDs are only counted as unsupported. UI separates Descope connection from adapter verification and reports sanitized setup/consent/provider failures. |
+| P6-07 | GitHub and Telegram connection diagnostics | Done | GitHub checks encryption before credential submission, preserves the submitted form on failed checks, and reports sanitized auth/scope/network errors. Telegram verifies `getMe`, `setWebhook`, and `getWebhookInfo`, requires a public HTTPS API origin, encrypts tokens, and preserves group scope and idempotent evidence retrieval. Mocked suite passes. |
 
 ## Phase 7 — Workflow automation
 
