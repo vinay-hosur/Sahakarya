@@ -27,6 +27,7 @@ from app.api.v1.telegram import public_router as telegram_public_router
 from app.api.v1.telegram import router as telegram_router
 from app.api.v1.workspaces import router as workspaces_router
 from app.core.config import settings
+from app.core.origin_policy import allowed_browser_origins
 from app.core.request_context import request_id_context
 
 logging.basicConfig(
@@ -55,7 +56,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.allowed_origins,
+    allow_origins=allowed_browser_origins(settings),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],

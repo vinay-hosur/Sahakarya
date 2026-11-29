@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.auth import current_user
 from app.core.config import settings
+from app.core.origin_policy import allowed_browser_origins
 from app.db.session import SessionLocal, get_db
 from app.models.entities import (
     AuditEvent,
@@ -273,7 +274,7 @@ async def create_message(
 def _websocket_identity(socket: WebSocket, workspace_id: UUID) -> tuple[UUID, str] | None:
     raw_token = socket.cookies.get(settings.session_cookie_name)
     origin = socket.headers.get("origin")
-    allowed = {item.rstrip("/") for item in settings.allowed_origins}
+    allowed = set(allowed_browser_origins(settings))
     if origin and origin.rstrip("/") not in allowed or not raw_token:
         return None
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()

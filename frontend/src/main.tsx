@@ -7,6 +7,7 @@ import {
   DescopeRuntime,
 } from './DescopeRuntime'
 import { descopeProjectId } from './descopeConfig'
+import './design-refresh.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

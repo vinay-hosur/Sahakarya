@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.descope import validate_descope_session
+from app.core.origin_policy import is_allowed_browser_origin
 from app.db.session import get_db
 from app.models.entities import AuthSession, User, Workspace, WorkspaceMember
 
@@ -110,8 +111,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
 
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
-        allowed_origins = {item.rstrip("/") for item in settings.allowed_origins}
-        if origin and origin.rstrip("/") not in allowed_origins:
+        if origin and not is_allowed_browser_origin(origin, settings):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN, detail="Origin is not allowed"
             )
@@ -217,8 +217,7 @@ def descope_login(
         raise HTTPException(status_code=503, detail="Descope authentication is not configured")
 
     origin = request.headers.get("origin")
-    allowed_origins = {item.rstrip("/") for item in settings.allowed_origins}
-    if origin and origin.rstrip("/") not in allowed_origins:
+    if origin and not is_allowed_browser_origin(origin, settings):
         raise HTTPException(status_code=403, detail="Origin is not allowed")
 
     try:
