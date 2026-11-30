@@ -4,8 +4,9 @@ import logging
 import secrets
 import smtplib
 import ssl
-from email.message import EmailMessage
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
+from email.utils import parseaddr
 from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -142,8 +143,9 @@ async def _send_invitation_email(email: str, workspace_name: str, role: str, url
         f"Accept the invitation: {url}\n\n"
         "This link expires in seven days and can only be used by the invited email address."
     )
+    provider = settings.invitation_email_provider
     try:
-        if settings.resend_email_configured:
+        if provider == "resend":
             assert settings.resend_api_key is not None
             async with httpx2.AsyncClient(timeout=httpx2.Timeout(10.0, read=20.0)) as client:
                 response = await client.post(
@@ -159,11 +161,45 @@ async def _send_invitation_email(email: str, workspace_name: str, role: str, url
                     },
                 )
                 response.raise_for_status()
+        elif provider == "brevo":
+            assert settings.brevo_api_key is not None
+            sender_name, sender_email = parseaddr(settings.invitation_from_email or "")
+            if not sender_email:
+                sender_email = (settings.invitation_from_email or "").strip()
+            async with httpx2.AsyncClient(timeout=httpx2.Timeout(10.0, read=20.0)) as client:
+                response = await client.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={
+                        "api-key": settings.brevo_api_key.get_secret_value(),
+                        "accept": "application/json",
+                    },
+                    json={
+                        "sender": {
+                            "name": sender_name or "SAHAKARYA",
+                            "email": sender_email,
+                        },
+                        "to": [{"email": email}],
+                        "subject": subject,
+                        "textContent": body,
+                    },
+                )
+                response.raise_for_status()
         else:
             await asyncio.to_thread(_send_smtp_invitation_email, email, subject, body)
         return "sent"
+    except httpx2.HTTPStatusError as exc:
+        logger.warning(
+            "invitation email delivery failed provider=%s http_status=%s",
+            provider,
+            exc.response.status_code,
+        )
+        return "failed"
     except Exception as exc:
-        logger.warning("invitation email delivery failed error_type=%s", type(exc).__name__)
+        logger.warning(
+            "invitation email delivery failed provider=%s error_type=%s",
+            provider,
+            type(exc).__name__,
+        )
         return "failed"
 
 

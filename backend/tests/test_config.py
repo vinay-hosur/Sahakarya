@@ -98,6 +98,7 @@ def test_invitation_mail_requires_key_and_sender() -> None:
         _env_file=None,
     )
     assert settings.invitation_email_configured is True
+    assert settings.invitation_email_provider == "resend"
     assert settings.app_public_url == "https://sahakarya.example.test"
 
     smtp_settings = Settings(
@@ -108,7 +109,27 @@ def test_invitation_mail_requires_key_and_sender() -> None:
         _env_file=None,
     )
     assert smtp_settings.invitation_email_configured is True
+    assert smtp_settings.invitation_email_provider == "smtp"
     assert smtp_settings.resend_email_configured is False
+
+    brevo_settings = Settings(
+        brevo_api_key=SecretStr("brevo-secret"),
+        invitation_from_email="team@example.test",
+        _env_file=None,
+    )
+    assert brevo_settings.invitation_email_configured is True
+    assert brevo_settings.invitation_email_provider == "brevo"
+
+    # API providers take priority over SMTP, which is blocked on Render's free plan.
+    preferred_api_settings = Settings(
+        brevo_api_key=SecretStr("brevo-secret"),
+        invitation_from_email="team@example.test",
+        invitation_smtp_host="smtp.example.test",
+        invitation_smtp_username="team@example.test",
+        invitation_smtp_password=SecretStr("smtp-app-password"),
+        _env_file=None,
+    )
+    assert preferred_api_settings.invitation_email_provider == "brevo"
 
     incomplete_smtp_settings = Settings(
         invitation_from_email="team@example.test",
@@ -117,3 +138,4 @@ def test_invitation_mail_requires_key_and_sender() -> None:
         _env_file=None,
     )
     assert incomplete_smtp_settings.invitation_email_configured is False
+    assert incomplete_smtp_settings.invitation_email_provider is None

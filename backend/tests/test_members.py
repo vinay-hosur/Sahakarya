@@ -9,12 +9,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api.v1 import members
+from app.core.config import Settings
 from app.db.base import Base
 from app.db.session import get_db
-from app.core.config import Settings
 from app.main import app
 from app.models.entities import AuditEvent, WorkspaceInvitation, WorkspaceMember
-from app.api.v1 import members
 
 
 async def _exercise_api(
@@ -169,6 +169,61 @@ def test_smtp_invitation_email_uses_the_invited_address(monkeypatch) -> None:
     assert message["From"] == "SAHAKARYA <owner@example.test>"
     assert "Limitless" in str(message["Subject"])
     assert "https://sahakarya.pages.dev/#team?invite=secure-token" in message.get_content()
+
+
+def test_brevo_invitation_email_uses_https_api_and_verified_sender(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args) -> None:
+            return None
+
+        async def post(self, url: str, *, headers: dict, json: dict):
+            calls.append({"url": url, "headers": headers, "json": json})
+            return FakeResponse()
+
+    monkeypatch.setattr(members, "settings", Settings(
+        brevo_api_key=SecretStr("brevo-test-key"),
+        invitation_from_email="SAHAKARYA <owner@example.test>",
+        invitation_smtp_host="smtp.example.test",
+        invitation_smtp_username="owner@example.test",
+        invitation_smtp_password=SecretStr("unused-smtp-password"),
+        _env_file=None,
+    ))
+    monkeypatch.setattr(members.httpx2, "AsyncClient", FakeClient)
+
+    status = asyncio.run(members._send_invitation_email(
+        "teammate@example.test",
+        "Limitless",
+        "member",
+        "https://sahakarya.pages.dev/#team?invite=secure-token",
+    ))
+
+    assert status == "sent"
+    assert calls == [{
+        "url": "https://api.brevo.com/v3/smtp/email",
+        "headers": {"api-key": "brevo-test-key", "accept": "application/json"},
+        "json": {
+            "sender": {"name": "SAHAKARYA", "email": "owner@example.test"},
+            "to": [{"email": "teammate@example.test"}],
+            "subject": "Join Limitless on SAHAKARYA",
+            "textContent": (
+                "You have been invited to join Limitless as a member.\n\n"
+                "Accept the invitation: https://sahakarya.pages.dev/#team?invite=secure-token\n\n"
+                "This link expires in seven days and can only be used by the invited email address."
+            ),
+        },
+    }]
 
 
 def test_owner_can_change_roles_and_remove_members_but_not_owner() -> None:
