@@ -139,3 +139,16 @@ def test_invitation_mail_requires_key_and_sender() -> None:
     )
     assert incomplete_smtp_settings.invitation_email_configured is False
     assert incomplete_smtp_settings.invitation_email_provider is None
+
+    descope_settings = Settings(
+        descope_project_id="project-id",
+        descope_management_key=SecretStr("management-key"),
+        brevo_api_key=SecretStr("brevo-secret"),
+        invitation_from_email="team@example.test",
+        _env_file=None,
+    )
+    assert descope_settings.descope_auth_configured is True
+    assert descope_settings.descope_management_configured is True
+    assert descope_settings.invitation_email_configured is True
+    assert descope_settings.invitation_email_provider == "descope"
+    assert descope_settings.fallback_invitation_email_provider == "brevo"

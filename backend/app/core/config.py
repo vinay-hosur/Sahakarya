@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     session_cookie_name: str = "sahakarya_session"
     session_ttl_days: int = 14
     session_cookie_secure: bool | None = None
+    descope_project_id: str | None = None
+    descope_management_key: SecretStr | None = None
     integration_encryption_key: str | None = None
     file_storage_endpoint: str | None = None
     file_storage_bucket: str | None = None
@@ -74,6 +76,18 @@ class Settings(BaseSettings):
         if self.session_cookie_secure is not None:
             return self.session_cookie_secure
         return self.app_env.lower() not in {"development", "test"}
+
+    @property
+    def descope_auth_configured(self) -> bool:
+        return bool(self.descope_project_id and self.descope_project_id.strip())
+
+    @property
+    def descope_management_configured(self) -> bool:
+        return bool(
+            self.descope_auth_configured
+            and self.descope_management_key
+            and self.descope_management_key.get_secret_value().strip()
+        )
 
     @property
     def reasoning_configured(self) -> bool:
@@ -143,6 +157,18 @@ class Settings(BaseSettings):
 
     @property
     def invitation_email_provider(self) -> str | None:
+        if self.descope_management_configured:
+            return "descope"
+        if self.resend_email_configured:
+            return "resend"
+        if self.brevo_invitation_email_configured:
+            return "brevo"
+        if self.smtp_invitation_email_configured:
+            return "smtp"
+        return None
+
+    @property
+    def fallback_invitation_email_provider(self) -> str | None:
         if self.resend_email_configured:
             return "resend"
         if self.brevo_invitation_email_configured:

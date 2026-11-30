@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { apiBaseUrl } from './api'
 
 type Member = {
@@ -56,6 +56,7 @@ export default function WorkspaceMembers({
   role,
   invitationToken,
   invitationEmailConfigured,
+  invitationEmailProvider,
   onAccepted,
 }: {
   workspaceId: string
@@ -63,6 +64,7 @@ export default function WorkspaceMembers({
   role: string
   invitationToken: string
   invitationEmailConfigured: boolean
+  invitationEmailProvider: string
   onAccepted: (workspaceId: string) => void
 }) {
   const [members, setMembers] = useState<Member[]>([])
@@ -106,15 +108,35 @@ export default function WorkspaceMembers({
     }
   }, [membersEndpoint, workspaceId, isManager])
 
-  useEffect(() => {
-    setAcceptToken(invitationToken)
-  }, [invitationToken])
+  const acceptInvitationToken = useCallback(async (token: string, automatic: boolean) => {
+    setBusyId('accept')
+    setMessage(automatic ? 'Joining the workspace from your invitation…' : 'Checking invitation…')
+    try {
+      const response = await request('/api/v1/workspaces/invitations/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: invitationTokenValue(token) }),
+      })
+      const payload = await response.json()
+      if (!response.ok) throw new Error(apiMessage(payload, 'Could not accept invitation.'))
+      setAcceptToken('')
+      setMessage(`You joined the workspace as a ${payload.role}.`)
+      onAccepted(String(payload.workspace_id))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Could not accept invitation.'
+      setMessage(detail === 'Sign in with the email address that was invited'
+        ? 'This invitation is for another email address. Sign out, sign in with the invited email, then open the link again.'
+        : detail)
+    } finally {
+      setBusyId('')
+    }
+  }, [onAccepted])
 
   useEffect(() => {
     if (!invitationToken || attemptedInvitationTokens.current.has(invitationToken)) return
     attemptedInvitationTokens.current.add(invitationToken)
     void acceptInvitationToken(invitationToken, true)
-  }, [invitationToken])
+  }, [acceptInvitationToken, invitationToken])
 
   async function createInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -144,8 +166,11 @@ export default function WorkspaceMembers({
 
   function invitationDeliveryMessage(emailStatus: string, email: string) {
     if (emailStatus === 'sent') return `Invitation email was accepted for delivery to ${email}. You can also copy the link below.`
+    if (emailStatus === 'failed' && invitationEmailProvider === 'descope') {
+      return `Descope could not email ${email}. They can sign in to SAHAKARYA with this email and will be added automatically; you can also copy the link below.`
+    }
     if (emailStatus === 'failed') return `Invitation created, but email delivery failed for ${email}. Copy and share the link below.`
-    return `Invitation created for ${email}. Email delivery is not configured; copy and share the secure link below.`
+    return `Invitation created for ${email}. They can sign in with this email to join automatically, or use the shareable link below.`
   }
 
   async function resendInvitation(invitation: Invitation) {
@@ -171,30 +196,6 @@ export default function WorkspaceMembers({
   async function acceptInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     await acceptInvitationToken(acceptToken, false)
-  }
-
-  async function acceptInvitationToken(token: string, automatic: boolean) {
-    setBusyId('accept')
-    setMessage(automatic ? 'Joining the workspace from your invitation…' : 'Checking invitation…')
-    try {
-      const response = await request('/api/v1/workspaces/invitations/accept', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: invitationTokenValue(token) }),
-      })
-      const payload = await response.json()
-      if (!response.ok) throw new Error(apiMessage(payload, 'Could not accept invitation.'))
-      setAcceptToken('')
-      setMessage(`You joined the workspace as a ${payload.role}.`)
-      onAccepted(String(payload.workspace_id))
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : 'Could not accept invitation.'
-      setMessage(detail === 'Sign in with the email address that was invited'
-        ? 'This invitation is for another email address. Sign out, sign in with the invited email, then open the link again.'
-        : detail)
-    } finally {
-      setBusyId('')
-    }
   }
 
   async function changeRole(member: Member, nextRole: string) {
@@ -282,8 +283,10 @@ export default function WorkspaceMembers({
           </> : isManager ? <>
             <h3>Invite someone</h3>
             <p className="member-empty">{invitationEmailConfigured
-              ? 'We will email a one-time invitation. Your teammate must sign in with this email address to join.'
-              : 'Email delivery is not set up yet. Configure Resend or Gmail SMTP in the API service; you can still create a one-time link and share it manually.'}</p>
+              ? invitationEmailProvider === 'descope'
+                ? 'Descope will email the invitation. If your teammate already has an account, they can sign in with this email and SAHAKARYA will add them automatically.'
+                : 'We will email a one-time invitation. Your teammate must sign in with this email address to join.'
+              : 'Email delivery is not set up yet. Your teammate can still sign in with the invited email to join automatically, or you can share the one-time link.'}</p>
             <form className="member-invite-form" onSubmit={(event) => void createInvitation(event)}><label>Email<input name="email" type="email" required /></label><label>Role<select name="role" defaultValue="member">{isOwner && <option value="admin">Admin</option>}<option value="member">Member</option><option value="viewer">Viewer</option></select></label><button type="submit" disabled={busyId === 'invite'}>{busyId === 'invite' ? (invitationEmailConfigured ? 'Sending…' : 'Creating…') : invitationEmailConfigured ? 'Send invitation' : 'Create invite link'}</button></form>
             {inviteToken && <div className="invitation-token"><strong>Shareable invitation link</strong><p>{invitationEmailConfigured ? 'Email delivery is enabled. The link is shown once so you can share it directly if needed.' : 'Share this secure link with the invited person; they must sign in with the invited email.'}</p><input aria-label="Invitation link" readOnly value={inviteUrl || inviteToken} onFocus={(event) => event.currentTarget.select()} /><button type="button" onClick={() => void copyToken()}>Copy link</button></div>}
             <h4>Invitations</h4>

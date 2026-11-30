@@ -226,6 +226,50 @@ def test_brevo_invitation_email_uses_https_api_and_verified_sender(monkeypatch) 
     }]
 
 
+def test_descope_invitation_email_uses_workspace_link_and_configured_sender(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    class FakeUserManagement:
+        def invite(self, **kwargs) -> None:
+            calls.append(kwargs)
+
+    class FakeManagement:
+        user = FakeUserManagement()
+
+    class FakeDescopeClient:
+        def __init__(self, *, project_id: str, management_key: str) -> None:
+            calls.append({"project_id": project_id, "management_key": management_key})
+            self.mgmt = FakeManagement()
+
+    monkeypatch.setattr(members, "settings", Settings(
+        descope_project_id="project-id",
+        descope_management_key=SecretStr("management-key"),
+        public_app_url="https://sahakarya.example.test",
+        _env_file=None,
+    ))
+    monkeypatch.setattr(members, "DescopeClient", FakeDescopeClient)
+
+    status = asyncio.run(members._send_invitation_email(
+        "teammate@example.test",
+        "Limitless",
+        "member",
+        "https://sahakarya.example.test/#team?invite=secure-token",
+    ))
+
+    assert status == "sent"
+    assert calls == [
+        {"project_id": "project-id", "management_key": "management-key"},
+        {
+            "login_id": "teammate@example.test",
+            "email": "teammate@example.test",
+            "invite_url": "https://sahakarya.example.test/#team?invite=secure-token",
+            "send_mail": True,
+            "send_sms": False,
+            "verified_email": False,
+        },
+    ]
+
+
 def test_owner_can_change_roles_and_remove_members_but_not_owner() -> None:
     async def scenario(client: httpx.AsyncClient, _: sessionmaker) -> None:
         owner = await _register(client, "member-role-owner@example.com")

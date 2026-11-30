@@ -31,11 +31,13 @@ class Timestamped:
 
 class User(Timestamped, Base):
     __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("descope_user_id", name="uq_users_descope_user_id"),)
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     display_name: Mapped[str] = mapped_column(String(160), nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(255))
+    descope_user_id: Mapped[str | None] = mapped_column(String(255))
 
 
 class AuthSession(Base):

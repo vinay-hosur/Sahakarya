@@ -310,6 +310,21 @@ wheels = [
 ]
 
 [[package]]
+name = "descope"
+version = "2.19.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "email-validator" },
+    { name = "httpx" },
+    { name = "pyjwt", extra = ["crypto"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/55/d0/c9bfb3c70f11a53a34181026e3fecbbedf1cef0fff8b2725f3e212d2d7c1/descope-2.19.0.tar.gz", hash = "sha256:a8e07ad78b7333c9bc04c0bfe9192a441bc4c1af4d1bbcdc7c8011b9b16600c2", size = 180987, upload-time = "2026-11-26T15:50:26.021Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/72/ea/38f45b703ba3a5cb0cd1ba8a67dc162548f83fafb552c0d728376bc6a5b0/descope-2.19.0-py3-none-any.whl", hash = "sha256:c2d1ca73c4e58ddc67127c787ed83f276e9033be6be4681252a28f3168fb89a0", size = 242170, upload-time = "2026-11-26T15:50:24.56Z" },
+]
+
+[[package]]
 name = "dnspython"
 version = "2.9.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1317,6 +1332,7 @@ dependencies = [
     { name = "alembic" },
     { name = "boto3" },
     { name = "cryptography" },
+    { name = "descope" },
     { name = "email-validator" },
     { name = "fastapi" },
     { name = "httpx2" },
@@ -1342,6 +1358,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.15,<2" },
     { name = "boto3", specifier = ">=1.37,<2" },
     { name = "cryptography", specifier = ">=44,<48" },
+    { name = "descope", specifier = ">=2.19.0" },
     { name = "email-validator", specifier = ">=2.2,<3" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "httpx2", specifier = ">=2.16,<3" },

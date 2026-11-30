@@ -2,6 +2,8 @@
 
 SAHAKARYA is a native collaboration workspace for projects, tasks, knowledge documents, decisions, and shared activity. Workspace owners can invite members and manage member/viewer roles. MCP integrations extend the native workspace with external context and reviewed actions.
 
+Sign-in, Google OAuth, and invite-email setup through Descope are documented in [DESCOPE_SETUP.md](DESCOPE_SETUP.md).
+
 ## Requirements
 
 - Node.js 20.19+ or 22.12+ (Node 24 is supported by Vite's current guide)

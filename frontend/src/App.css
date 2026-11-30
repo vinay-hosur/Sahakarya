@@ -811,6 +811,39 @@ h1 em {
   box-shadow: 0 24px 70px rgba(27, 31, 107, 0.11);
 }
 
+.auth-card > form {
+  display: grid;
+  gap: 0;
+}
+
+.descope-auth-hint,
+.auth-progress {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.descope-flow {
+  width: 100%;
+  min-height: 200px;
+}
+
+.descope-flow[aria-busy="true"] {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.descope-flow descope-wc {
+  display: block;
+  width: 100%;
+  min-height: 200px;
+}
+
+.auth-progress {
+  margin-top: 12px;
+}
+
 .auth-brand {
   display: flex;
   align-items: center;

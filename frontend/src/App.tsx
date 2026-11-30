@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Descope } from '@descope/react-sdk'
 import KnowledgeHub from './KnowledgeHub'
 import WorkspaceSearch from './WorkspaceSearch'
 import DecisionBoard from './DecisionBoard'
@@ -25,6 +26,18 @@ function readAppView(): AppView {
 function readInvitationToken(): string {
   const hashQuery = window.location.hash.split('?')[1]
   return new URLSearchParams(hashQuery || window.location.search).get('invite') || ''
+}
+
+function clearInvitationTokenFromUrl(defaultView: AppView = 'team') {
+  const [, rawQuery = ''] = window.location.hash.slice(1).split('?')
+  const params = new URLSearchParams(rawQuery)
+  params.delete('invite')
+  const nextHash = `#${defaultView}${params.size ? `?${params.toString()}` : ''}`
+  window.history.replaceState(
+    {},
+    '',
+    `${window.location.pathname}${window.location.search}${nextHash}`,
+  )
 }
 
 const slackOAuthMessages: Record<string, string> = {
@@ -68,7 +81,7 @@ type Project = {
   created_at: string
   updated_at: string
 }
-type AuthResult = { user: UserProfile; workspaces: Workspace[] }
+type AuthResult = { user: UserProfile; workspaces: Workspace[]; joined_workspace_id?: string | null }
 type Integration = {
   id: string
   provider: 'github' | 'slack'
@@ -140,6 +153,7 @@ type InstanceMeta = {
   max_upload_bytes: number
   database_upload_limit_bytes: number
   invitation_email_configured: boolean
+  invitation_email_provider: string | null
 }
 type WorkspaceNotification = {
   id: string
@@ -226,7 +240,9 @@ function formatNotificationTime(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
-function App() {
+type AppProps = { descopeEnabled?: boolean; descopeLogout?: () => Promise<unknown> }
+
+function App({ descopeEnabled = false, descopeLogout }: AppProps) {
   const [activeView, setActiveView] = useState<AppView>(readAppView)
   const [apiCheck, setApiCheck] = useState<RuntimeCheck>({
     status: 'loading',
@@ -248,6 +264,7 @@ function App() {
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
   const [authMessage, setAuthMessage] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [descopeSessionJwt, setDescopeSessionJwt] = useState('')
   const [workspaceMessage, setWorkspaceMessage] = useState('')
   const [projects, setProjects] = useState<Project[]>([])
   const [projectBusy, setProjectBusy] = useState(false)
@@ -275,6 +292,7 @@ function App() {
   const [reasoningProviders, setReasoningProviders] = useState<ReasoningProvider[]>([])
   const [objectStorageConfigured, setObjectStorageConfigured] = useState(false)
   const [invitationEmailConfigured, setInvitationEmailConfigured] = useState(false)
+  const [invitationEmailProvider, setInvitationEmailProvider] = useState('')
   const [selectedReasoningProvider, setSelectedReasoningProvider] = useState('')
   const [issueTitle, setIssueTitle] = useState('')
   const [issueDescription, setIssueDescription] = useState('')
@@ -339,6 +357,7 @@ function App() {
         setSlackOAuthConfigured(meta.slack_oauth_configured)
         setObjectStorageConfigured(meta.object_storage_configured)
         setInvitationEmailConfigured(meta.invitation_email_configured)
+        setInvitationEmailProvider(meta.invitation_email_provider || '')
       }
     }).catch(() => undefined)
     return () => { isCurrent = false }
@@ -347,12 +366,17 @@ function App() {
   const applyAuth = useCallback((result: AuthResult) => {
     setUser(result.user)
     setWorkspaces(result.workspaces)
-    setSelectedWorkspaceId((current) => result.workspaces.some((workspace) => workspace.id === current)
-      ? current
-      : result.workspaces[0]?.id || '')
+    setSelectedWorkspaceId((current) => result.joined_workspace_id
+      || (result.workspaces.some((workspace) => workspace.id === current)
+        ? current
+        : result.workspaces[0]?.id || ''))
     setNotifications([])
     setNotificationsOpen(false)
     setSessionState('signed-in')
+    if (result.joined_workspace_id) {
+      clearInvitationTokenFromUrl('team')
+      setActiveView('team')
+    }
   }, [])
 
   useEffect(() => {
@@ -487,6 +511,45 @@ function App() {
     }
   }
 
+  async function finishDescopeSignIn(sessionJwt: string) {
+    setDescopeSessionJwt(sessionJwt)
+    setAuthMessage('')
+    setAuthBusy(true)
+    try {
+      const response = await apiRequest('/api/v1/auth/descope', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_jwt: sessionJwt,
+          invitation_token: readInvitationToken() || undefined,
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        const detail = typeof result.detail === 'string'
+          ? result.detail
+          : 'SAHAKARYA could not finish signing you in. Try again.'
+        throw new Error(detail)
+      }
+      setDescopeSessionJwt('')
+      applyAuth(result as AuthResult)
+    } catch (error) {
+      setAuthMessage(error instanceof Error ? error.message : 'The API could not finish sign-in.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  async function signOutDescopeAndReset() {
+    try {
+      await descopeLogout?.()
+    } catch {
+      // The auth screen remains available so the user can retry or refresh.
+    }
+    setDescopeSessionJwt('')
+    setAuthMessage('')
+  }
+
   async function signOut() {
     try {
       const response = await apiRequest('/api/v1/auth/logout', { method: 'POST' })
@@ -494,6 +557,11 @@ function App() {
     } catch (error) {
       setWorkspaceMessage(error instanceof Error ? error.message : 'The API could not be reached.')
       return
+    }
+    try {
+      await descopeLogout?.()
+    } catch {
+      setWorkspaceMessage('You are signed out of SAHAKARYA. Close this browser session if Descope sign-out did not finish.')
     }
     setUser(null)
     setWorkspaces([])
@@ -521,14 +589,7 @@ function App() {
     setWorkspaces(result.workspaces)
     setSessionState('signed-in')
     switchWorkspace(workspaceId)
-    const params = new URLSearchParams(window.location.search)
-    params.delete('invite')
-    const query = params.toString()
-    window.history.replaceState(
-      {},
-      '',
-      `${window.location.pathname}${query ? `?${query}` : ''}#team`,
-    )
+    clearInvitationTokenFromUrl('team')
     setActiveView('team')
   }
 
@@ -967,22 +1028,38 @@ function App() {
   if (sessionState === 'signed-out') {
     return (
       <div className="auth-shell">
-        <form className="auth-card" onSubmit={(event) => void submitAuth(event)}>
+        <div className="auth-card">
           <div className="auth-brand"><span className="brand-name">SAHAKARYA</span><span className="track-tag">LIMITLESS · wHACKiest 2026</span></div>
           <div className="card-kicker">YOUR TEAM'S CONTEXT LAYER</div>
-          <h1>{authMode === 'login' ? 'Welcome back.' : 'Start your workspace.'}</h1>
+          <h1>{descopeEnabled ? 'Welcome back.' : authMode === 'login' ? 'Welcome back.' : 'Start your workspace.'}</h1>
           <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
-          {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email. SAHAKARYA will add you to the workspace automatically.</p>}
-          {authMode === 'register' && <label>Display name<input name="display_name" type="text" autoComplete="name" minLength={2} maxLength={160} required /></label>}
-          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
-          <label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label>
-          {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
-          <button className="primary-button" type="submit" disabled={authBusy}>{authBusy ? 'Working…' : authMode === 'login' ? 'Sign in' : 'Create account'}</button>
-          <button className="text-button" type="button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthMessage('') }}>
-            {authMode === 'login' ? 'New to SAHAKARYA? Create an account' : 'Already have an account? Sign in'}
-          </button>
+          {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in with the email address this invitation was sent to. SAHAKARYA will add you to the workspace automatically.</p>}
+          {descopeEnabled ? <>
+            <p className="descope-auth-hint">Use Google or another sign-in option enabled for SAHAKARYA.</p>
+            <div className="descope-flow" aria-busy={authBusy}>
+              <Descope
+                flowId="sign-up-or-in"
+                theme="light"
+                onSuccess={(event) => void finishDescopeSignIn(event.detail.sessionJwt)}
+                onError={() => setAuthMessage('Descope could not complete sign-in. Try again or check the sign-up-or-in flow in Descope.')}
+              />
+            </div>
+            {authBusy && <p className="auth-progress" role="status">Finishing your SAHAKARYA sign-in…</p>}
+            {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
+            {descopeSessionJwt && authMessage && <button className="primary-button" type="button" onClick={() => void finishDescopeSignIn(descopeSessionJwt)}>Try again</button>}
+            <button className="text-button" type="button" onClick={() => void signOutDescopeAndReset()}>Use another account</button>
+          </> : <form onSubmit={(event) => void submitAuth(event)}>
+            {authMode === 'register' && <label>Display name<input name="display_name" type="text" autoComplete="name" minLength={2} maxLength={160} required /></label>}
+            <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+            <label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label>
+            {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
+            <button className="primary-button" type="submit" disabled={authBusy}>{authBusy ? 'Working…' : authMode === 'login' ? 'Sign in' : 'Create account'}</button>
+            <button className="text-button" type="button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthMessage('') }}>
+              {authMode === 'login' ? 'New to SAHAKARYA? Create an account' : 'Already have an account? Sign in'}
+            </button>
+          </form>}
           <div className="auth-runtime"><span className={`small-dot ${apiCheck.status}`} /> API {apiCheck.status === 'available' ? 'available' : 'unavailable'} · {apiCheck.detail}</div>
-        </form>
+        </div>
       </div>
     )
   }
@@ -1200,11 +1277,13 @@ function App() {
         <ActivityTimeline workspaceId={selectedWorkspaceId} projects={projects} />
 
         <WorkspaceMembers
+          key={readInvitationToken()}
           workspaceId={selectedWorkspaceId}
           currentUserId={user?.id || ''}
           role={selectedWorkspaceRole || 'viewer'}
           invitationToken={readInvitationToken()}
           invitationEmailConfigured={invitationEmailConfigured}
+          invitationEmailProvider={invitationEmailProvider}
           onAccepted={(joinedWorkspaceId) => void syncAfterInvitation(joinedWorkspaceId)}
         />
 

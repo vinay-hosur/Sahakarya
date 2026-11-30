@@ -2,10 +2,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api.v1 import auth
+from app.core.config import Settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
@@ -153,5 +156,210 @@ def test_invalid_credentials_and_foreign_workspace_access_are_rejected() -> None
         assert second.status_code == 201
         inaccessible = await client.get(f"/api/v1/workspaces/{private_workspace_id}")
         assert inaccessible.status_code == 404
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_descope_login_links_existing_account_and_accepts_workspace_invite(monkeypatch) -> None:
+    class FakeUserManagement:
+        email = "new.teammate@example.com"
+
+        def load_by_user_id(self, user_id: str) -> dict:
+            return {
+                "user": {
+                    "userId": user_id,
+                    "email": self.email,
+                    "verifiedEmail": True,
+                    "name": "New Teammate",
+                }
+            }
+
+    fake_user_management = FakeUserManagement()
+
+    class FakeManagement:
+        user = fake_user_management
+
+    class FakeDescopeClient:
+        mgmt = FakeManagement()
+
+        def validate_session(self, session_jwt: str, *, audience: str) -> dict:
+            assert session_jwt == "verified-descope-session-jwt-value"
+            assert audience == "test-project"
+            return {"sub": "descope-user-123"}
+
+    monkeypatch.setattr(auth, "settings", Settings(
+        app_env="test",
+        descope_project_id="test-project",
+        descope_management_key=SecretStr("test-management-key"),
+        _env_file=None,
+    ))
+    monkeypatch.setattr(auth, "_descope_client", lambda: FakeDescopeClient())
+
+    async def scenario(client: httpx.AsyncClient) -> None:
+        owner = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "descope-invite-owner@example.com",
+                "display_name": "Invite Owner",
+                "password": "correct-horse-battery-staple",
+            },
+        )
+        workspace_id = owner.json()["workspaces"][0]["id"]
+        await client.post("/api/v1/auth/logout")
+        existing_account = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "new.teammate@example.com",
+                "display_name": "Existing SAHAKARYA User",
+                "password": "correct-horse-battery-staple",
+            },
+        )
+        previous_workspace_id = existing_account.json()["workspaces"][0]["id"]
+        await client.post("/api/v1/auth/logout")
+        await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "descope-invite-owner@example.com",
+                "password": "correct-horse-battery-staple",
+            },
+        )
+        invitation = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/invitations",
+            json={"email": "new.teammate@example.com", "role": "viewer"},
+        )
+        assert invitation.status_code == 201
+        await client.post("/api/v1/auth/logout")
+
+        fake_user_management.email = "not-the-invited-address@example.com"
+        rejected = await client.post(
+            "/api/v1/auth/descope",
+            json={
+                "session_jwt": "verified-descope-session-jwt-value",
+                "invitation_token": invitation.json()["token"],
+            },
+        )
+        assert rejected.status_code == 403
+
+        fake_user_management.email = "new.teammate@example.com"
+        exchanged = await client.post(
+            "/api/v1/auth/descope",
+            json={
+                "session_jwt": "verified-descope-session-jwt-value",
+                "invitation_token": invitation.json()["token"],
+            },
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        result = exchanged.json()
+        assert result["user"]["id"] == existing_account.json()["user"]["id"]
+        assert result["joined_workspace_id"] == workspace_id
+        assert {workspace["id"] for workspace in result["workspaces"]} == {
+            previous_workspace_id,
+            workspace_id,
+        }
+        invited_workspace = next(
+            workspace for workspace in result["workspaces"] if workspace["id"] == workspace_id
+        )
+        assert invited_workspace["role"] == "viewer"
+        assert (await client.get("/api/v1/auth/me")).status_code == 200
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_descope_exchange_rejects_unverified_identity(monkeypatch) -> None:
+    class FakeUserManagement:
+        def load_by_user_id(self, user_id: str) -> dict:
+            return {
+                "user": {
+                    "userId": user_id,
+                    "email": "unverified@example.com",
+                    "verifiedEmail": False,
+                }
+            }
+
+    class FakeManagement:
+        user = FakeUserManagement()
+
+    class FakeDescopeClient:
+        mgmt = FakeManagement()
+
+        def validate_session(self, _session_jwt: str, *, audience: str) -> dict:
+            return {"sub": "descope-user-unverified"}
+
+    monkeypatch.setattr(auth, "settings", Settings(
+        app_env="test",
+        descope_project_id="test-project",
+        descope_management_key=SecretStr("test-management-key"),
+        _env_file=None,
+    ))
+    monkeypatch.setattr(auth, "_descope_client", lambda: FakeDescopeClient())
+
+    async def scenario(client: httpx.AsyncClient) -> None:
+        response = await client.post(
+            "/api/v1/auth/descope",
+            json={"session_jwt": "verified-descope-session-jwt-value"},
+        )
+        assert response.status_code == 403
+        assert response.json()["detail"] == (
+            "Verify your email in Descope before continuing to SAHAKARYA."
+        )
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_descope_sign_in_joins_pending_invite_without_opening_email(monkeypatch) -> None:
+    class FakeUserManagement:
+        def load_by_user_id(self, user_id: str) -> dict:
+            return {
+                "user": {
+                    "userId": user_id,
+                    "email": "direct.join@example.com",
+                    "verifiedEmail": True,
+                    "name": "Direct Join",
+                }
+            }
+
+    class FakeManagement:
+        user = FakeUserManagement()
+
+    class FakeDescopeClient:
+        mgmt = FakeManagement()
+
+        def validate_session(self, _session_jwt: str, *, audience: str) -> dict:
+            return {"sub": "descope-direct-join"}
+
+    monkeypatch.setattr(auth, "settings", Settings(
+        app_env="test",
+        descope_project_id="test-project",
+        descope_management_key=SecretStr("test-management-key"),
+        _env_file=None,
+    ))
+    monkeypatch.setattr(auth, "_descope_client", lambda: FakeDescopeClient())
+
+    async def scenario(client: httpx.AsyncClient) -> None:
+        owner = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "direct-invite-owner@example.com",
+                "display_name": "Invite Owner",
+                "password": "correct-horse-battery-staple",
+            },
+        )
+        workspace_id = owner.json()["workspaces"][0]["id"]
+        invitation = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/invitations",
+            json={"email": "direct.join@example.com", "role": "member"},
+        )
+        assert invitation.status_code == 201
+        await client.post("/api/v1/auth/logout")
+
+        response = await client.post(
+            "/api/v1/auth/descope",
+            json={"session_jwt": "verified-descope-session-jwt-value"},
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["joined_workspace_id"] == workspace_id
+        assert len(result["workspaces"]) == 1
+        assert result["workspaces"][0]["role"] == "member"
 
     asyncio.run(_exercise_api(scenario))

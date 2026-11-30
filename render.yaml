@@ -20,6 +20,10 @@ services:
         value: "15"
       - key: SESSION_COOKIE_SECURE
         value: "true"
+      - key: DESCOPE_PROJECT_ID
+        sync: false
+      - key: DESCOPE_MANAGEMENT_KEY
+        sync: false
       - key: INTEGRATION_ENCRYPTION_KEY
         generateValue: true
       - key: FILE_STORAGE_ENDPOINT
