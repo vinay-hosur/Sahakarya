@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { apiBaseUrl } from './api'
 
 type Member = {
@@ -72,6 +72,7 @@ export default function WorkspaceMembers({
   const [inviteUrl, setInviteUrl] = useState('')
   const [message, setMessage] = useState('')
   const [busyId, setBusyId] = useState('')
+  const attemptedInvitationTokens = useRef(new Set<string>())
   const isOwner = role === 'owner'
   const isManager = isOwner || role === 'admin'
   const membersEndpoint = `/api/v1/workspaces/${workspaceId}/members`
@@ -104,6 +105,16 @@ export default function WorkspaceMembers({
       window.removeEventListener('focus', refresh)
     }
   }, [membersEndpoint, workspaceId, isManager])
+
+  useEffect(() => {
+    setAcceptToken(invitationToken)
+  }, [invitationToken])
+
+  useEffect(() => {
+    if (!invitationToken || attemptedInvitationTokens.current.has(invitationToken)) return
+    attemptedInvitationTokens.current.add(invitationToken)
+    void acceptInvitationToken(invitationToken, true)
+  }, [invitationToken])
 
   async function createInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -159,21 +170,28 @@ export default function WorkspaceMembers({
 
   async function acceptInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    await acceptInvitationToken(acceptToken, false)
+  }
+
+  async function acceptInvitationToken(token: string, automatic: boolean) {
     setBusyId('accept')
-    setMessage('Checking invitation…')
+    setMessage(automatic ? 'Joining the workspace from your invitation…' : 'Checking invitation…')
     try {
       const response = await request('/api/v1/workspaces/invitations/accept', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: invitationTokenValue(acceptToken) }),
+        body: JSON.stringify({ token: invitationTokenValue(token) }),
       })
       const payload = await response.json()
       if (!response.ok) throw new Error(apiMessage(payload, 'Could not accept invitation.'))
       setAcceptToken('')
-      setMessage(`You joined ${payload.workspace_id} as a ${payload.role}.`)
+      setMessage(`You joined the workspace as a ${payload.role}.`)
       onAccepted(String(payload.workspace_id))
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not accept invitation.')
+      const detail = error instanceof Error ? error.message : 'Could not accept invitation.'
+      setMessage(detail === 'Sign in with the email address that was invited'
+        ? 'This invitation is for another email address. Sign out, sign in with the invited email, then open the link again.'
+        : detail)
     } finally {
       setBusyId('')
     }
@@ -257,13 +275,17 @@ export default function WorkspaceMembers({
           </li>)}</ul>
         </div>
         <div className="members-panel">
-          {isManager ? <>
+          {invitationToken ? <>
+            <h3>Join a workspace</h3>
+            <p className="member-empty">We found your invitation link and are joining you automatically. Sign in with the email address the invitation was sent to.</p>
+            <form className="member-accept-form" onSubmit={(event) => void acceptInvitation(event)}><label>Invitation link or code<textarea value={acceptToken} onChange={(event) => setAcceptToken(event.target.value)} minLength={32} maxLength={500} rows={3} required /></label><button type="submit" disabled={busyId === 'accept'}>{busyId === 'accept' ? 'Joining…' : 'Try again'}</button></form>
+          </> : isManager ? <>
             <h3>Invite someone</h3>
             <p className="member-empty">{invitationEmailConfigured
               ? 'We will email a one-time invitation. Your teammate must sign in with this email address to join.'
-              : 'Email delivery is off. Create a one-time link, then share it with your teammate. They must sign in with this email address to join.'}</p>
+              : 'Email delivery is not set up yet. Configure Resend or Gmail SMTP in the API service; you can still create a one-time link and share it manually.'}</p>
             <form className="member-invite-form" onSubmit={(event) => void createInvitation(event)}><label>Email<input name="email" type="email" required /></label><label>Role<select name="role" defaultValue="member">{isOwner && <option value="admin">Admin</option>}<option value="member">Member</option><option value="viewer">Viewer</option></select></label><button type="submit" disabled={busyId === 'invite'}>{busyId === 'invite' ? (invitationEmailConfigured ? 'Sending…' : 'Creating…') : invitationEmailConfigured ? 'Send invitation' : 'Create invite link'}</button></form>
-            {inviteToken && <div className="invitation-token"><strong>Shareable invitation link</strong><p>{invitationEmailConfigured ? 'Email delivery is enabled. The link is shown once so you can share it directly if needed.' : 'Email delivery is not configured yet. Share this secure link with the invited person; they must sign in with the invited email.'}</p><input aria-label="Invitation link" readOnly value={inviteUrl || inviteToken} onFocus={(event) => event.currentTarget.select()} /><button type="button" onClick={() => void copyToken()}>Copy link</button></div>}
+            {inviteToken && <div className="invitation-token"><strong>Shareable invitation link</strong><p>{invitationEmailConfigured ? 'Email delivery is enabled. The link is shown once so you can share it directly if needed.' : 'Share this secure link with the invited person; they must sign in with the invited email.'}</p><input aria-label="Invitation link" readOnly value={inviteUrl || inviteToken} onFocus={(event) => event.currentTarget.select()} /><button type="button" onClick={() => void copyToken()}>Copy link</button></div>}
             <h4>Invitations</h4>
             {invitations.length === 0 ? <p className="member-empty">No invitations yet.</p> : <ul className="invitation-list">{invitations.map((invitation) => <li key={invitation.id}><div><strong>{invitation.email}</strong><span>{invitation.role} · {invitation.status}{invitation.status === 'pending' || invitation.status === 'expired' ? ` · expires ${formatDate(invitation.expires_at)}` : ''}</span></div><div className="invitation-actions">{(invitation.status === 'pending' || invitation.status === 'expired') && <button type="button" className="member-remove" disabled={busyId === invitation.id} onClick={() => void resendInvitation(invitation)}>Resend link</button>}{invitation.status === 'pending' && <button type="button" className="member-remove" disabled={busyId === invitation.id} onClick={() => void revokeInvitation(invitation)}>Revoke</button>}</div></li>)}</ul>}
           </> : <>

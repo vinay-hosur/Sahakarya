@@ -1,16 +1,20 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from email.message import EmailMessage
 from uuid import UUID
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
 from app.db.session import get_db
+from app.core.config import Settings
 from app.main import app
 from app.models.entities import AuditEvent, WorkspaceInvitation, WorkspaceMember
+from app.api.v1 import members
 
 
 async def _exercise_api(
@@ -95,11 +99,11 @@ def test_owner_invites_matching_user_and_invitation_is_one_time() -> None:
             row["id"] == workspace_id
             for row in (await client.get("/api/v1/auth/me")).json()["workspaces"]
         )
-        assert (
-            await client.post(
-                "/api/v1/workspaces/invitations/accept", json={"token": invite["token"]}
-            )
-        ).status_code == 404
+        accepted_again = await client.post(
+            "/api/v1/workspaces/invitations/accept", json={"token": invite["token"]}
+        )
+        assert accepted_again.status_code == 200, accepted_again.text
+        assert accepted_again.json()["workspace_id"] == accepted.json()["workspace_id"]
         with sessions() as db:
             member = db.get(WorkspaceMember, (UUID(workspace_id), UUID(invitee["user"]["id"])))
             assert member is not None and member.role == "viewer"
@@ -108,6 +112,63 @@ def test_owner_invites_matching_user_and_invitation_is_one_time() -> None:
             assert "workspace.member_joined" in event_types
 
     asyncio.run(_exercise_api(scenario))
+
+
+def test_smtp_invitation_email_uses_the_invited_address(monkeypatch) -> None:
+    sent_messages: list[EmailMessage] = []
+    calls: list[tuple[str, int, str, str]] = []
+
+    class FakeSMTP:
+        def __init__(self, host: str, port: int, timeout: int) -> None:
+            calls.append((host, port, "", ""))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def ehlo(self) -> None:
+            return None
+
+        def starttls(self, context) -> None:
+            return None
+
+        def login(self, username: str, password: str) -> None:
+            calls.append(("", 0, username, password))
+
+        def send_message(self, message: EmailMessage) -> dict:
+            sent_messages.append(message)
+            return {}
+
+    monkeypatch.setattr(members, "settings", Settings(
+        invitation_from_email="SAHAKARYA <owner@example.test>",
+        invitation_smtp_host="smtp.example.test",
+        invitation_smtp_port=587,
+        invitation_smtp_username="owner@example.test",
+        invitation_smtp_password=SecretStr("app-password"),
+        _env_file=None,
+    ))
+    monkeypatch.setattr(members.smtplib, "SMTP", FakeSMTP)
+
+    status = asyncio.run(members._send_invitation_email(
+        "teammate@example.test",
+        "Limitless",
+        "member",
+        "https://sahakarya.pages.dev/#team?invite=secure-token",
+    ))
+
+    assert status == "sent"
+    assert calls == [
+        ("smtp.example.test", 587, "", ""),
+        ("", 0, "owner@example.test", "app-password"),
+    ]
+    assert len(sent_messages) == 1
+    message = sent_messages[0]
+    assert message["To"] == "teammate@example.test"
+    assert message["From"] == "SAHAKARYA <owner@example.test>"
+    assert "Limitless" in str(message["Subject"])
+    assert "https://sahakarya.pages.dev/#team?invite=secure-token" in message.get_content()
 
 
 def test_owner_can_change_roles_and_remove_members_but_not_owner() -> None:

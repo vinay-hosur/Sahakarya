@@ -99,3 +99,21 @@ def test_invitation_mail_requires_key_and_sender() -> None:
     )
     assert settings.invitation_email_configured is True
     assert settings.app_public_url == "https://sahakarya.example.test"
+
+    smtp_settings = Settings(
+        invitation_from_email="team@example.test",
+        invitation_smtp_host="smtp.example.test",
+        invitation_smtp_username="team@example.test",
+        invitation_smtp_password=SecretStr("smtp-app-password"),
+        _env_file=None,
+    )
+    assert smtp_settings.invitation_email_configured is True
+    assert smtp_settings.resend_email_configured is False
+
+    incomplete_smtp_settings = Settings(
+        invitation_from_email="team@example.test",
+        invitation_smtp_host="smtp.example.test",
+        invitation_smtp_username="team@example.test",
+        _env_file=None,
+    )
+    assert incomplete_smtp_settings.invitation_email_configured is False

@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     file_storage_secret_access_key: SecretStr | None = None
     resend_api_key: SecretStr | None = None
     invitation_from_email: str | None = None
+    invitation_smtp_host: str | None = None
+    invitation_smtp_port: int = 587
+    invitation_smtp_username: str | None = None
+    invitation_smtp_password: SecretStr | None = None
     public_app_url: str | None = None
     public_api_url: str | None = None
     openai_api_key: SecretStr | None = None
@@ -105,13 +109,31 @@ class Settings(BaseSettings):
         )
 
     @property
-    def invitation_email_configured(self) -> bool:
+    def resend_email_configured(self) -> bool:
         return bool(
             self.resend_api_key
             and self.resend_api_key.get_secret_value().strip()
             and self.invitation_from_email
             and self.invitation_from_email.strip()
         )
+
+    @property
+    def smtp_invitation_email_configured(self) -> bool:
+        return bool(
+            self.invitation_from_email
+            and self.invitation_from_email.strip()
+            and self.invitation_smtp_host
+            and self.invitation_smtp_host.strip()
+            and self.invitation_smtp_port > 0
+            and self.invitation_smtp_username
+            and self.invitation_smtp_username.strip()
+            and self.invitation_smtp_password
+            and self.invitation_smtp_password.get_secret_value().strip()
+        )
+
+    @property
+    def invitation_email_configured(self) -> bool:
+        return self.resend_email_configured or self.smtp_invitation_email_configured
 
     @property
     def app_public_url(self) -> str:

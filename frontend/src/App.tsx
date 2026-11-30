@@ -972,7 +972,7 @@ function App() {
           <div className="card-kicker">YOUR TEAM'S CONTEXT LAYER</div>
           <h1>{authMode === 'login' ? 'Welcome back.' : 'Start your workspace.'}</h1>
           <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
-          {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email, then accept it in Team.</p>}
+          {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email. SAHAKARYA will add you to the workspace automatically.</p>}
           {authMode === 'register' && <label>Display name<input name="display_name" type="text" autoComplete="name" minLength={2} maxLength={160} required /></label>}
           <label>Email<input name="email" type="email" autoComplete="email" required /></label>
           <label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label>

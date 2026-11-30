@@ -34,6 +34,14 @@ services:
         sync: false
       - key: INVITATION_FROM_EMAIL
         sync: false
+      - key: INVITATION_SMTP_HOST
+        value: smtp.gmail.com
+      - key: INVITATION_SMTP_PORT
+        value: "587"
+      - key: INVITATION_SMTP_USERNAME
+        sync: false
+      - key: INVITATION_SMTP_PASSWORD
+        sync: false
       - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
       - key: CLOUDFLARE_API_TOKEN

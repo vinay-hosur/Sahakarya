@@ -1,6 +1,10 @@
+import asyncio
 import hashlib
 import logging
 import secrets
+import smtplib
+import ssl
+from email.message import EmailMessage
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
@@ -131,29 +135,70 @@ def _invitation_url(token: str) -> str:
 async def _send_invitation_email(email: str, workspace_name: str, role: str, url: str) -> str:
     if not settings.invitation_email_configured:
         return "not_configured"
-    assert settings.resend_api_key is not None
+
+    subject = f"Join {workspace_name} on SAHAKARYA"
+    body = (
+        f"You have been invited to join {workspace_name} as a {role}.\n\n"
+        f"Accept the invitation: {url}\n\n"
+        "This link expires in seven days and can only be used by the invited email address."
+    )
     try:
-        async with httpx2.AsyncClient(timeout=httpx2.Timeout(10.0, read=20.0)) as client:
-            response = await client.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}"},
-                json={
-                    "from": settings.invitation_from_email,
-                    "to": [email],
-                    "subject": f"Join {workspace_name} on SAHAKARYA",
-                    "text": (
-                        f"You have been invited to join {workspace_name} as a {role}.\n\n"
-                        f"Accept the invitation: {url}\n\n"
-                        "This link expires in seven days and can only be used by the invited "
-                        "email address."
-                    ),
-                },
-            )
-            response.raise_for_status()
+        if settings.resend_email_configured:
+            assert settings.resend_api_key is not None
+            async with httpx2.AsyncClient(timeout=httpx2.Timeout(10.0, read=20.0)) as client:
+                response = await client.post(
+                    "https://api.resend.com/emails",
+                    headers={
+                        "Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}"
+                    },
+                    json={
+                        "from": settings.invitation_from_email,
+                        "to": [email],
+                        "subject": subject,
+                        "text": body,
+                    },
+                )
+                response.raise_for_status()
+        else:
+            await asyncio.to_thread(_send_smtp_invitation_email, email, subject, body)
         return "sent"
     except Exception as exc:
         logger.warning("invitation email delivery failed error_type=%s", type(exc).__name__)
         return "failed"
+
+
+def _send_smtp_invitation_email(email: str, subject: str, body: str) -> None:
+    message = EmailMessage()
+    message["From"] = settings.invitation_from_email
+    message["To"] = email
+    message["Subject"] = subject
+    message.set_content(body)
+
+    host = settings.invitation_smtp_host
+    username = settings.invitation_smtp_username
+    password = settings.invitation_smtp_password
+    if not host or not username or not password:
+        raise RuntimeError("SMTP invitation settings are incomplete")
+
+    context = ssl.create_default_context()
+    if settings.invitation_smtp_port == 465:
+        with smtplib.SMTP_SSL(
+            host,
+            settings.invitation_smtp_port,
+            timeout=20,
+            context=context,
+        ) as client:
+            client.login(username, password.get_secret_value().replace(" ", ""))
+            refused = client.send_message(message)
+    else:
+        with smtplib.SMTP(host, settings.invitation_smtp_port, timeout=20) as client:
+            client.ehlo()
+            client.starttls(context=context)
+            client.ehlo()
+            client.login(username, password.get_secret_value().replace(" ", ""))
+            refused = client.send_message(message)
+    if refused:
+        raise smtplib.SMTPRecipientsRefused(refused)
 
 
 def _invite_status(invitation: WorkspaceInvitation, now: datetime) -> str:
@@ -368,13 +413,19 @@ def accept_invitation(
         .with_for_update()
     )
     now = datetime.now(UTC)
-    if invitation is None or invitation.accepted_at or invitation.revoked_at:
+    if invitation is None or invitation.revoked_at:
         raise HTTPException(status_code=404, detail="Invitation is invalid or no longer active")
     expires_at = invitation.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     if expires_at <= now:
         raise HTTPException(status_code=404, detail="Invitation has expired")
+    if invitation.accepted_at:
+        if invitation.accepted_by == user.id:
+            existing_member = db.get(WorkspaceMember, (invitation.workspace_id, user.id))
+            if existing_member is not None:
+                return _member_view(existing_member, user)
+        raise HTTPException(status_code=404, detail="Invitation is invalid or no longer active")
     if user.email.casefold() != invitation.invited_email.casefold():
         raise HTTPException(
             status_code=403, detail="Sign in with the email address that was invited"

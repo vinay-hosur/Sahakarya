@@ -58,9 +58,13 @@ To allow files larger than the 5 MiB PostgreSQL fallback limit, create an R2 buc
 
 The API stores the original object in R2 and records its object key and metadata in PostgreSQL. New uploads use R2 whenever it is configured. The per-file limit is 50 MiB. Upload progress and transfer errors are shown in the UI; uploads use a single request and are not resumable. Check [current R2 pricing and free usage limits](https://developers.cloudflare.com/r2/pricing/) before relying on a no-cost quota.
 
-### Optional: invitation email through Resend
+### Optional: invitation email
 
-Verify a sender address/domain with Resend, then set `RESEND_API_KEY` and `INVITATION_FROM_EMAIL` in Render. The invitation workflow remains usable without email: the owner can copy the secure, one-time link and send it using another channel. The invited user must sign in with the matching email before accepting.
+Use either Resend or SMTP to send workspace invitations. Resend requires a verified sending domain and offers a free plan; check its [current limits](https://resend.com/pricing). Add `RESEND_API_KEY` and `INVITATION_FROM_EMAIL` in Render.
+
+For a no-domain Gmail setup, turn on Google 2-Step Verification and create a Google App Password. Add these Render variables: `INVITATION_FROM_EMAIL` and `INVITATION_SMTP_USERNAME` as the Gmail address, `INVITATION_SMTP_PASSWORD` as the App Password, `INVITATION_SMTP_HOST=smtp.gmail.com`, and `INVITATION_SMTP_PORT=587`. Use an App Password, not the Gmail account password; Google requires 2-Step Verification and describes App Passwords as a less-secure fallback. See [Google's App Password guidance](https://support.google.com/accounts/answer/185833) and [Gmail's SMTP settings](https://support.google.com/mail/answer/7104828).
+
+Set `PUBLIC_APP_URL=https://sahakarya.pages.dev` in Render so invitation links return to the live app. Once `/api/v1/meta` reports `invitation_email_configured: true`, new invites and resends email a one-time link. Without provider credentials, the owner can still copy and share the secure link. The invited user signs in with the matching email; SAHAKARYA then accepts the invitation and switches to that workspace automatically.
 
 ## Operational limits
 
