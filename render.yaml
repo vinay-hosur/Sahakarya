@@ -21,7 +21,7 @@ services:
       - key: SESSION_COOKIE_SECURE
         value: "true"
       - key: SESSION_COOKIE_SAMESITE
-        value: lax
+        value: none
       - key: CORS_ORIGINS
         value: https://sahakarya.pages.dev
       - key: DESCOPE_PROJECT_ID
@@ -43,6 +43,8 @@ services:
       - key: FILE_STORAGE_SECRET_ACCESS_KEY
         sync: false
       - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
         sync: false
       - key: INVITATION_FROM_EMAIL
         sync: false

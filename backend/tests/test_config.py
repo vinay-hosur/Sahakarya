@@ -99,3 +99,14 @@ def test_invitation_mail_requires_key_and_sender() -> None:
     )
     assert settings.invitation_email_configured is True
     assert settings.app_public_url == "https://sahakarya.example.test"
+
+
+def test_descope_management_key_enables_primary_invitation_email() -> None:
+    settings = Settings(
+        descope_project_id="project-id",
+        descope_management_key=SecretStr("management-key"),
+        _env_file=None,
+    )
+    assert settings.descope_invitation_email_configured is True
+    assert settings.invitation_email_configured is True
+    assert settings.invitation_email_provider == "descope"

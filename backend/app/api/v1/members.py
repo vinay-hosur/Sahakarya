@@ -12,8 +12,9 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.v1.auth import current_user
+from app.api.v1.auth import _accept_workspace_invitation, current_user
 from app.core.config import settings
+from app.core.descope import DescopeNotConfigured, descope_client
 from app.db.session import get_db
 from app.models.entities import (
     AuditEvent,
@@ -129,31 +130,93 @@ def _invitation_url(token: str) -> str:
 
 
 async def _send_invitation_email(email: str, workspace_name: str, role: str, url: str) -> str:
-    if not settings.invitation_email_configured:
-        return "not_configured"
-    assert settings.resend_api_key is not None
-    try:
-        async with httpx2.AsyncClient(timeout=httpx2.Timeout(10.0, read=20.0)) as client:
-            response = await client.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}"},
-                json={
-                    "from": settings.invitation_from_email,
-                    "to": [email],
-                    "subject": f"Join {workspace_name} on SAHAKARYA",
-                    "text": (
-                        f"You have been invited to join {workspace_name} as a {role}.\n\n"
-                        f"Accept the invitation: {url}\n\n"
-                        "This link expires in seven days and can only be used by the invited "
-                        "email address."
-                    ),
-                },
+    if settings.descope_invitation_email_configured:
+        try:
+            result = descope_client(require_management_key=True).mgmt.user.invite(
+                login_id=email,
+                email=email,
+                invite_url=url,
+                send_mail=True,
+                send_sms=False,
+                verified_email=False,
             )
-            response.raise_for_status()
-        return "sent"
-    except Exception as exc:
-        logger.warning("invitation email delivery failed error_type=%s", type(exc).__name__)
-        return "failed"
+            if isinstance(result, dict) and (
+                result.get("ok") is False or result.get("success") is False
+            ):
+                raise RuntimeError("Descope did not accept the invitation")
+            return "sent"
+        except DescopeNotConfigured as exc:
+            logger.warning("Descope invitation unavailable error_type=%s", type(exc).__name__)
+        except Exception as exc:
+            logger.info("Descope invitation send failed error_type=%s", type(exc).__name__)
+
+    providers = [
+        provider
+        for provider, configured in (
+            ("resend", settings.resend_email_configured),
+            ("brevo", settings.brevo_email_configured),
+        )
+        if configured
+    ]
+    if not providers:
+        return "failed" if settings.descope_invitation_email_configured else "not_configured"
+
+    message = (
+        f"You have been invited to join {workspace_name} as a {role}.\n\n"
+        f"Accept the invitation: {url}\n\n"
+        "This link expires in seven days and can only be used by the invited email address."
+    )
+    sender = settings.invitation_from_email or ""
+    from email.utils import parseaddr
+
+    sender_name, sender_email = parseaddr(sender)
+    async with httpx2.AsyncClient(timeout=httpx2.Timeout(10.0, read=20.0)) as client:
+        for provider in providers:
+            try:
+                if provider == "resend":
+                    assert settings.resend_api_key is not None
+                    response = await client.post(
+                        "https://api.resend.com/emails",
+                        headers={
+                            "Authorization": (
+                                f"Bearer {settings.resend_api_key.get_secret_value()}"
+                            )
+                        },
+                        json={
+                            "from": sender,
+                            "to": [email],
+                            "subject": f"Join {workspace_name} on SAHAKARYA",
+                            "text": message,
+                        },
+                    )
+                else:
+                    assert settings.brevo_api_key is not None
+                    response = await client.post(
+                        "https://api.brevo.com/v3/smtp/email",
+                        headers={
+                            "api-key": settings.brevo_api_key.get_secret_value(),
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "sender": {
+                                "name": sender_name or "SAHAKARYA",
+                                "email": sender_email,
+                            },
+                            "to": [{"email": email}],
+                            "subject": f"Join {workspace_name} on SAHAKARYA",
+                            "textContent": message,
+                        },
+                    )
+                response.raise_for_status()
+                return "sent"
+            except Exception as exc:
+                logger.info(
+                    "invitation email provider failed provider=%s error_type=%s",
+                    provider,
+                    type(exc).__name__,
+                )
+    logger.warning("all configured invitation email providers failed")
+    return "failed"
 
 
 def _invite_status(invitation: WorkspaceInvitation, now: datetime) -> str:
@@ -362,44 +425,7 @@ def accept_invitation(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> MemberView:
-    invitation = db.scalar(
-        select(WorkspaceInvitation)
-        .where(WorkspaceInvitation.token_hash == _token_hash(payload.token))
-        .with_for_update()
-    )
-    now = datetime.now(UTC)
-    if invitation is None or invitation.accepted_at or invitation.revoked_at:
-        raise HTTPException(status_code=404, detail="Invitation is invalid or no longer active")
-    expires_at = invitation.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=UTC)
-    if expires_at <= now:
-        raise HTTPException(status_code=404, detail="Invitation has expired")
-    if user.email.casefold() != invitation.invited_email.casefold():
-        raise HTTPException(
-            status_code=403, detail="Sign in with the email address that was invited"
-        )
-    existing = db.get(WorkspaceMember, (invitation.workspace_id, user.id))
-    if existing is not None:
-        raise HTTPException(status_code=409, detail="You already belong to this workspace")
-    member = WorkspaceMember(
-        workspace_id=invitation.workspace_id,
-        user_id=user.id,
-        role=invitation.role,
-    )
-    db.add(member)
-    invitation.accepted_at = now
-    invitation.accepted_by = user.id
-    db.add(
-        AuditEvent(
-            workspace_id=invitation.workspace_id,
-            actor_user_id=user.id,
-            event_type="workspace.member_joined",
-            object_type="workspace_member",
-            object_id=user.id,
-            details_json={"role": invitation.role},
-        )
-    )
+    member = _accept_workspace_invitation(db, user, payload.token)
     db.commit()
     db.refresh(member)
     return _member_view(member, user)

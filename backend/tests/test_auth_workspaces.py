@@ -155,3 +155,37 @@ def test_invalid_credentials_and_foreign_workspace_access_are_rejected() -> None
         assert inaccessible.status_code == 404
 
     asyncio.run(_exercise_api(scenario))
+
+
+def test_native_password_login_remains_available_when_descope_is_configured(monkeypatch) -> None:
+    from app.api.v1 import auth
+    from app.core.config import Settings
+
+    monkeypatch.setattr(
+        auth,
+        "settings",
+        Settings(descope_project_id="descope-project", _env_file=None),
+    )
+
+    async def scenario(client: httpx.AsyncClient) -> None:
+        registered = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "native-auth@example.com",
+                "display_name": "Native Auth",
+                "password": "correct-horse-battery-staple",
+            },
+        )
+        assert registered.status_code == 201, registered.text
+        await client.post("/api/v1/auth/logout")
+        logged_in = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "native-auth@example.com",
+                "password": "correct-horse-battery-staple",
+            },
+        )
+        assert logged_in.status_code == 200, logged_in.text
+        assert logged_in.json()["user"]["email"] == "native-auth@example.com"
+
+    asyncio.run(_exercise_api(scenario))

@@ -63,9 +63,11 @@ To allow files larger than the 5 MiB PostgreSQL fallback limit, create an R2 buc
 
 The API stores the original object in R2 and records its object key and metadata in PostgreSQL. New uploads use R2 whenever it is configured. The per-file limit is 50 MiB. Upload progress and transfer errors are shown in the UI; uploads use a single request and are not resumable. Check [current R2 pricing and free usage limits](https://developers.cloudflare.com/r2/pricing/) before relying on a no-cost quota.
 
-### Optional: invitation email through Resend
+### Invitations and sign-in
 
-Verify a sender address/domain with Resend, then set `RESEND_API_KEY` and `INVITATION_FROM_EMAIL` in Render. The invitation workflow remains usable without email: the owner can copy the secure, one-time link and send it using another channel. The invited user must sign in with the matching email before accepting.
+Email/password login is the default. In Cloudflare Pages, leave `VITE_ENABLE_DESCOPE_AUTH` unset or set it to `false`; this prevents a browser Descope flow from blocking sign-in while retaining Descope Outbound integration support. In Render, use `SESSION_COOKIE_SECURE=true` and `SESSION_COOKIE_SAMESITE=none` when the frontend and API use different sites.
+
+The Render API sends invitation mail through Descope when `DESCOPE_PROJECT_ID` and `DESCOPE_MANAGEMENT_KEY` are configured. In Descope, enable invitation email delivery and set the invitation URL/template. To send to a user already active in Descope, also set a verified `INVITATION_FROM_EMAIL` and either `RESEND_API_KEY` or `BREVO_API_KEY`; these use HTTPS APIs. Render's free service cannot send outbound SMTP, so `INVITATION_SMTP_*` settings are not used. The app returns a delivery status; if no provider accepts the email, the owner can still copy the one-time invitation link. The recipient can create an account or sign in through the link, and a matching email joins them directly to the invited workspace.
 
 ## Operational limits
 

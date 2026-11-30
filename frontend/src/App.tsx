@@ -31,6 +31,18 @@ function readInvitationToken(): string {
   return new URLSearchParams(hashQuery || window.location.search).get('invite') || ''
 }
 
+function clearInvitationTokenFromUrl() {
+  const [view = 'team'] = window.location.hash.slice(1).split('?')
+  const params = new URLSearchParams(window.location.search)
+  params.delete('invite')
+  const query = params.toString()
+  window.history.replaceState(
+    {},
+    '',
+    `${window.location.pathname}${query ? `?${query}` : ''}#${view || 'team'}`,
+  )
+}
+
 const slackOAuthMessages: Record<string, string> = {
   connected: 'Slack connected and its MCP tools were verified.',
   cancelled: 'Slack connection was cancelled.',
@@ -72,7 +84,7 @@ type Project = {
   created_at: string
   updated_at: string
 }
-type AuthResult = { user: UserProfile; workspaces: Workspace[] }
+type AuthResult = { user: UserProfile; workspaces: Workspace[]; joined_workspace_id?: string | null }
 type Integration = {
   id: string
   provider: 'github' | 'slack'
@@ -282,7 +294,9 @@ function App({
   const selectedWorkspaceRole = selectedWorkspace?.role
   const canManageWorkspace = selectedWorkspaceRole !== 'viewer'
   const canEditWorkspace = selectedWorkspaceRole === 'owner' || selectedWorkspaceRole === 'admin'
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
+  const [authMode, setAuthMode] = useState<'login' | 'register'>(() =>
+    readInvitationToken() ? 'register' : 'login',
+  )
   const [authMessage, setAuthMessage] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [descopeExchangeRevision, setDescopeExchangeRevision] = useState(0)
@@ -402,13 +416,17 @@ function App({
   const applyAuth = useCallback((result: AuthResult) => {
     setUser(result.user)
     setWorkspaces(result.workspaces)
-    setSelectedWorkspaceId((current) => result.workspaces.some((workspace) => workspace.id === current)
-      ? current
-      : result.workspaces[0]?.id || '')
+    setSelectedWorkspaceId(result.joined_workspace_id || (result.workspaces.some((workspace) => workspace.id === selectedWorkspaceId)
+      ? selectedWorkspaceId
+      : result.workspaces[0]?.id || ''))
     setNotifications([])
     setNotificationsOpen(false)
     setSessionState('signed-in')
-  }, [])
+    if (result.joined_workspace_id) {
+      clearInvitationTokenFromUrl()
+      setActiveView('team')
+    }
+  }, [selectedWorkspaceId])
 
   useEffect(() => {
     let isCurrent = true
@@ -615,6 +633,7 @@ function App({
       password: String(values.get('password') || ''),
     }
     if (authMode === 'register') payload.display_name = String(values.get('display_name') || '')
+    if (readInvitationToken()) payload.invitation_token = readInvitationToken()
     try {
       const response = await apiRequest(`/api/v1/auth/${authMode === 'register' ? 'register' : 'login'}`, {
         method: 'POST',
@@ -1179,7 +1198,7 @@ function App({
             <>
               <h1>Welcome back.</h1>
               <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
-              {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in with the invited email, then accept it in Team.</p>}
+              {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in with the invited email to join the workspace.</p>}
               {authMessage && <p className="auth-error" role="alert">{authMessage}</p>}
               <DescopeSignIn
                 onError={setAuthMessage}
@@ -1194,7 +1213,7 @@ function App({
             <form onSubmit={(event) => void submitAuth(event)}>
               <h1>{authMode === 'login' ? 'Welcome back.' : 'Start your workspace.'}</h1>
               <p className="auth-intro">Connect the conversations, code, tasks, and decisions your team already has.</p>
-              {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email, then accept it in Team.</p>}
+              {readInvitationToken() && <p className="auth-invitation" role="status">Invitation link detected. Sign in or create an account with the invited email to join the workspace.</p>}
               {authMode === 'register' && <label>Display name<input name="display_name" type="text" autoComplete="name" minLength={2} maxLength={160} required /></label>}
               <label>Email<input name="email" type="email" autoComplete="email" required /></label>
               <label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label>

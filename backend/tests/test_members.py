@@ -1,12 +1,16 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api.v1 import members
+from app.core.config import Settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
@@ -28,6 +32,8 @@ async def _exercise_api(
         with test_sessions() as session:
             yield session
 
+    previous_settings = members.settings
+    members.settings = Settings(_env_file=None)
     app.dependency_overrides[get_db] = override_get_db
     try:
         transport = httpx.ASGITransport(app=app)
@@ -35,6 +41,7 @@ async def _exercise_api(
             await action(client, test_sessions)
     finally:
         app.dependency_overrides.clear()
+        members.settings = previous_settings
         Base.metadata.drop_all(engine)
         engine.dispose()
 
@@ -108,6 +115,160 @@ def test_owner_invites_matching_user_and_invitation_is_one_time() -> None:
             assert "workspace.member_joined" in event_types
 
     asyncio.run(_exercise_api(scenario))
+
+
+def test_invitation_link_signup_joins_workspace_without_a_second_accept_step() -> None:
+    async def scenario(client: httpx.AsyncClient, _: sessionmaker) -> None:
+        owner = await _register(client, "invite-link-owner@example.com")
+        workspace_id = owner["workspaces"][0]["id"]
+        invitation = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/invitations",
+            json={"email": "invite-link-member@example.com", "role": "member"},
+        )
+        assert invitation.status_code == 201, invitation.text
+        token = invitation.json()["token"]
+        await client.post("/api/v1/auth/logout")
+
+        joined = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "invite-link-member@example.com",
+                "display_name": "Invited Member",
+                "password": "correct-horse-battery-staple",
+                "invitation_token": token,
+            },
+        )
+        assert joined.status_code == 201, joined.text
+        assert joined.json()["joined_workspace_id"] == workspace_id
+        assert len(joined.json()["workspaces"]) == 1
+        assert joined.json()["workspaces"][0]["id"] == workspace_id
+        assert joined.json()["workspaces"][0]["role"] == "member"
+        assert (await client.get("/api/v1/auth/me")).json()["workspaces"][0]["id"] == workspace_id
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_existing_account_login_with_invitation_joins_workspace() -> None:
+    async def scenario(client: httpx.AsyncClient, _: sessionmaker) -> None:
+        invitee = await _register(client, "existing-invitee@example.com", "Existing Invitee")
+        await client.post("/api/v1/auth/logout")
+        owner = await _register(client, "existing-invite-owner@example.com")
+        workspace_id = owner["workspaces"][0]["id"]
+        invitation = await client.post(
+            f"/api/v1/workspaces/{workspace_id}/invitations",
+            json={"email": "existing-invitee@example.com", "role": "viewer"},
+        )
+        assert invitation.status_code == 201, invitation.text
+        await client.post("/api/v1/auth/logout")
+
+        joined = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "existing-invitee@example.com",
+                "password": "correct-horse-battery-staple",
+                "invitation_token": invitation.json()["token"],
+            },
+        )
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["joined_workspace_id"] == workspace_id
+        assert any(row["id"] == workspace_id for row in joined.json()["workspaces"])
+        assert any(
+            row["id"] == invitee["workspaces"][0]["id"] for row in joined.json()["workspaces"]
+        )
+
+    asyncio.run(_exercise_api(scenario))
+
+
+def test_descope_invitation_sends_email_to_new_user(monkeypatch) -> None:
+    settings = Settings(
+        descope_project_id="project-id",
+        descope_management_key=SecretStr("management-key"),
+        _env_file=None,
+    )
+    monkeypatch.setattr(members, "settings", settings)
+    calls = []
+
+    def invite(**kwargs):
+        calls.append(kwargs)
+        return {"status": "success"}
+
+    fake_client = SimpleNamespace(
+        mgmt=SimpleNamespace(user=SimpleNamespace(invite=invite)),
+    )
+    monkeypatch.setattr(members, "descope_client", lambda **_: fake_client)
+
+    result = asyncio.run(
+        members._send_invitation_email(
+            "invitee@example.com",
+            "Product Team",
+            "member",
+            "https://sahakarya.pages.dev/#team?invite=one-time-token",
+        )
+    )
+
+    assert result == "sent"
+    assert calls == [
+        {
+            "login_id": "invitee@example.com",
+            "email": "invitee@example.com",
+            "invite_url": "https://sahakarya.pages.dev/#team?invite=one-time-token",
+            "send_mail": True,
+            "send_sms": False,
+            "verified_email": False,
+        }
+    ]
+
+
+def test_descope_invitation_failure_falls_back_to_brevo_https(monkeypatch) -> None:
+    settings = Settings(
+        descope_project_id="project-id",
+        descope_management_key=SecretStr("management-key"),
+        brevo_api_key=SecretStr("brevo-key"),
+        invitation_from_email="SAHAKARYA <team@example.com>",
+        _env_file=None,
+    )
+    monkeypatch.setattr(members, "settings", settings)
+    fake_client = SimpleNamespace(
+        mgmt=SimpleNamespace(
+            user=SimpleNamespace(invite=lambda **_: (_ for _ in ()).throw(RuntimeError()))
+        ),
+    )
+    monkeypatch.setattr(members, "descope_client", lambda **_: fake_client)
+    requests = []
+
+    class FakeResponse:
+        @staticmethod
+        def raise_for_status() -> None:
+            return None
+
+    class FakeEmailClient:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: object):
+            requests.append((url, kwargs))
+            return FakeResponse()
+
+    monkeypatch.setattr(members.httpx2, "AsyncClient", FakeEmailClient)
+    result = asyncio.run(
+        members._send_invitation_email(
+            "already-active@example.com",
+            "Product Team",
+            "member",
+            "https://sahakarya.pages.dev/#team?invite=one-time-token",
+        )
+    )
+
+    assert result == "sent"
+    assert len(requests) == 1
+    assert requests[0][0] == "https://api.brevo.com/v3/smtp/email"
+    assert requests[0][1]["headers"]["api-key"] == "brevo-key"
 
 
 def test_owner_can_change_roles_and_remove_members_but_not_owner() -> None:

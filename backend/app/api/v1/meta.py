@@ -34,4 +34,5 @@ def meta() -> dict[str, object]:
         "max_upload_bytes": 50 * 1024 * 1024,
         "database_upload_limit_bytes": 5 * 1024 * 1024,
         "invitation_email_configured": settings.invitation_email_configured,
+        "invitation_email_provider": settings.invitation_email_provider,
     }

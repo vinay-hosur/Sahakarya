@@ -6,7 +6,7 @@ import {
   DescopeApplicationProvider,
   DescopeRuntime,
 } from './DescopeRuntime'
-import { descopeProjectId } from './descopeConfig'
+import { descopeAuthEnabled, descopeProjectId } from './descopeConfig'
 import './design-refresh.css'
 
 createRoot(document.getElementById('root')!).render(
@@ -14,7 +14,7 @@ createRoot(document.getElementById('root')!).render(
     {descopeProjectId ? (
       <DescopeApplicationProvider>
         <DescopeRuntime>
-          {(runtime) => <App descopeEnabled {...runtime} />}
+          {(runtime) => <App descopeEnabled={descopeAuthEnabled} {...runtime} />}
         </DescopeRuntime>
       </DescopeApplicationProvider>
     ) : (

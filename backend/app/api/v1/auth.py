@@ -15,7 +15,14 @@ from app.core.config import settings
 from app.core.descope import validate_descope_session
 from app.core.origin_policy import is_allowed_browser_origin
 from app.db.session import get_db
-from app.models.entities import AuthSession, User, Workspace, WorkspaceMember
+from app.models.entities import (
+    AuditEvent,
+    AuthSession,
+    User,
+    Workspace,
+    WorkspaceInvitation,
+    WorkspaceMember,
+)
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 password_hasher = PasswordHash.recommended()
@@ -26,6 +33,7 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     display_name: str = Field(min_length=2, max_length=160)
     password: str = Field(min_length=12, max_length=128)
+    invitation_token: str | None = Field(default=None, min_length=32, max_length=200)
 
     @field_validator("display_name")
     @classmethod
@@ -35,10 +43,21 @@ class RegisterRequest(BaseModel):
             raise ValueError("Display name must contain at least two characters")
         return value
 
+    @field_validator("invitation_token")
+    @classmethod
+    def trim_invitation_token(cls, value: str | None) -> str | None:
+        return value.strip() if value else None
+
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+    invitation_token: str | None = Field(default=None, min_length=32, max_length=200)
+
+    @field_validator("invitation_token")
+    @classmethod
+    def trim_invitation_token(cls, value: str | None) -> str | None:
+        return value.strip() if value else None
 
 
 class DescopeSessionRequest(BaseModel):
@@ -62,10 +81,54 @@ class WorkspaceResponse(BaseModel):
 class AuthResponse(BaseModel):
     user: UserResponse
     workspaces: list[WorkspaceResponse]
+    joined_workspace_id: UUID | None = None
 
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _accept_workspace_invitation(db: Session, user: User, token: str) -> WorkspaceMember:
+    invitation = db.scalar(
+        select(WorkspaceInvitation)
+        .where(WorkspaceInvitation.token_hash == _token_hash(token))
+        .with_for_update()
+    )
+    if invitation is None or invitation.revoked_at or invitation.accepted_at:
+        raise HTTPException(status_code=404, detail="Invitation is invalid or no longer active")
+
+    expires_at = invitation.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        raise HTTPException(status_code=404, detail="Invitation has expired")
+    if user.email.casefold() != invitation.invited_email.casefold():
+        raise HTTPException(
+            status_code=403, detail="Sign in with the email address that was invited"
+        )
+
+    if db.get(WorkspaceMember, (invitation.workspace_id, user.id)) is not None:
+        raise HTTPException(status_code=409, detail="You already belong to this workspace")
+    member = WorkspaceMember(
+        workspace_id=invitation.workspace_id,
+        user_id=user.id,
+        role=invitation.role,
+    )
+    db.add(member)
+    invitation.accepted_at = datetime.now(UTC)
+    invitation.accepted_by = user.id
+    db.add(
+        AuditEvent(
+            workspace_id=invitation.workspace_id,
+            actor_user_id=user.id,
+            event_type="workspace.member_joined",
+            object_type="workspace_member",
+            object_id=user.id,
+            details_json={"role": invitation.role},
+        )
+    )
+    db.flush()
+    return member
 
 
 def _new_session(user: User, db: Session, response: Response) -> None:
@@ -151,41 +214,54 @@ def _create_default_workspace(db: Session, user: User) -> Workspace:
 def register(
     payload: RegisterRequest, response: Response, db: Session = Depends(get_db)
 ) -> AuthResponse:
-    if settings.descope_auth_configured:
-        raise HTTPException(status_code=409, detail="Use Descope to create an account")
     email = str(payload.email).strip().lower()
-    if db.scalar(select(User.id).where(User.email == email)):
+    user = db.scalar(select(User).where(User.email == email))
+    if user is not None and (not payload.invitation_token or user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="An account already exists"
         )
 
-    user = User(
-        email=email,
-        display_name=payload.display_name.strip(),
-        password_hash=password_hasher.hash(payload.password),
-    )
-    db.add(user)
+    if user is None:
+        user = User(
+            email=email,
+            display_name=payload.display_name.strip(),
+            password_hash=password_hasher.hash(payload.password),
+        )
+        db.add(user)
+    else:
+        # The one-time invitation link proves access to the invited mailbox and
+        # lets a passwordless Descope identity set a local password safely.
+        user.display_name = payload.display_name.strip()
+        user.password_hash = password_hasher.hash(payload.password)
+
+    joined_workspace_id: UUID | None = None
     try:
         db.flush()
-        _create_default_workspace(db, user)
+        if payload.invitation_token:
+            member = _accept_workspace_invitation(db, user, payload.invitation_token)
+            joined_workspace_id = member.workspace_id
+        else:
+            _create_default_workspace(db, user)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="An account already exists"
         ) from exc
+    except HTTPException:
+        db.rollback()
+        raise
 
     _new_session(user, db, response)
     return AuthResponse(
         user=UserResponse(id=user.id, email=user.email, display_name=user.display_name),
         workspaces=_user_workspaces(db, user.id),
+        joined_workspace_id=joined_workspace_id,
     )
 
 
 @router.post("/login", response_model=AuthResponse)
 def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
-    if settings.descope_auth_configured:
-        raise HTTPException(status_code=409, detail="Use Descope to sign in")
     email = str(payload.email).strip().lower()
     user = db.scalar(select(User).where(User.email == email))
     verified = False
@@ -199,10 +275,24 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Email or password is incorrect"
         )
 
+    joined_workspace_id: UUID | None = None
+    if payload.invitation_token:
+        try:
+            member = _accept_workspace_invitation(db, user, payload.invitation_token)
+            joined_workspace_id = member.workspace_id
+            db.commit()
+        except HTTPException:
+            db.rollback()
+            raise
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Invitation could not be accepted") from exc
+
     _new_session(user, db, response)
     return AuthResponse(
         user=UserResponse(id=user.id, email=user.email, display_name=user.display_name),
         workspaces=_user_workspaces(db, user.id),
+        joined_workspace_id=joined_workspace_id,
     )
 
 

@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     file_storage_access_key_id: str | None = None
     file_storage_secret_access_key: SecretStr | None = None
     resend_api_key: SecretStr | None = None
+    brevo_api_key: SecretStr | None = None
     invitation_from_email: str | None = None
     public_app_url: str | None = None
     public_api_url: str | None = None
@@ -134,12 +135,51 @@ class Settings(BaseSettings):
 
     @property
     def invitation_email_configured(self) -> bool:
+        return (
+            self.descope_invitation_email_configured
+            or self.resend_email_configured
+            or self.brevo_email_configured
+        )
+
+    @property
+    def descope_invitation_email_configured(self) -> bool:
+        return self.descope_outbound_configured
+
+    @property
+    def resend_email_configured(self) -> bool:
         return bool(
             self.resend_api_key
             and self.resend_api_key.get_secret_value().strip()
             and self.invitation_from_email
             and self.invitation_from_email.strip()
         )
+
+    @property
+    def brevo_email_configured(self) -> bool:
+        return bool(
+            self.brevo_api_key
+            and self.brevo_api_key.get_secret_value().strip()
+            and self.invitation_from_email
+            and self.invitation_from_email.strip()
+        )
+
+    @property
+    def invitation_email_provider(self) -> str | None:
+        if self.descope_invitation_email_configured:
+            return "descope"
+        if self.resend_email_configured:
+            return "resend"
+        if self.brevo_email_configured:
+            return "brevo"
+        return None
+
+    @property
+    def fallback_invitation_email_provider(self) -> str | None:
+        if self.resend_email_configured:
+            return "resend"
+        if self.brevo_email_configured:
+            return "brevo"
+        return None
 
     @property
     def app_public_url(self) -> str:

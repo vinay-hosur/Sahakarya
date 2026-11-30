@@ -111,7 +111,7 @@ The response includes actor, timestamp, event type, related object, and a safe s
 | DELETE | /api/v1/workspaces/{workspace_id}/invitations/{invitation_id} | Owner/admin revokes a pending invitation. Only the owner can manage invitations for the admin role. |
 | POST | /api/v1/workspaces/invitations/accept | Signed-in invited user accepts with { "token": "<one-time invitation token>" }; the account email must match. |
 
-Invitation tokens expire after seven days and only their SHA-256 hashes are stored. Email is sent when `RESEND_API_KEY` and `INVITATION_FROM_EMAIL` are configured; otherwise the owner shares the returned secure link. Admins can manage member/viewer access. Only owners can invite, change, revoke, or remove admins. The owner role cannot be assigned through invitation or changed/removed here.
+Invitation tokens expire after seven days and only their SHA-256 hashes are stored. When configured, email is sent using Descope's management invitation API; Resend or Brevo HTTPS APIs can serve as fallback for users already active in Descope. Without an available sender, the owner shares the returned secure link. Registration or login with the link accepts the invitation and joins the workspace in the same request. Admins can manage member/viewer access. Only owners can invite, change, revoke, or remove admins. The owner role cannot be assigned through invitation or changed/removed here.
 
 ## Integrations
 
